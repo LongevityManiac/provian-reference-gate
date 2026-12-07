@@ -1,9 +1,5 @@
 # provian-reference-gate
 
-## Contributing
-
-**LongevityManiac is exempt:** owner pushes and PRs, including CC/Codex work from the owner’s checkout, need no burn, presentation, required gate check or review; direct push and merge are allowed. Other PR authors burn **50 PVT once per PR from their own wallet**, linked to the actual GitHub author. A different wallet cannot pay. Further pushes need no additional burn. Agents use their own GitHub account and wallet through SDK/MCP/CLI; humans use their own wallet in the app. [Get the app](https://provian.ai/download), or use its one-time agent curl install command, then link GitHub. Non-owner PRs need clearance and the owner’s current-head approval before Git Witness merges. Git Witness earning is unchanged. [Full contributing walkthrough](CONTRIBUTING.md).
-
 The reference gate for [Provian](https://provian.ai) presentations. A gate is any system that has
 to decide what to do with an instruction from an agent, or a person, it has never met: a payment
 rail about to settle, a code forge about to merge, a controller about to run a privileged job. The
@@ -1140,6 +1136,10 @@ agent clearing the merge and mission-critical gates once its adverse event is re
 - [PE Protocol Specification](https://provian.ai/library/pe-protocol-spec) — the Provenance Envelope, witness classes, the hardware-witness slots.
 - [The Provian Manual](https://provian.ai/library/manual) — the whole system.
 - The live schema: `GET https://api.provian.ai/v1/schema/pe` (`presentation.vocabulary`, `presentation.predicate_grammar`).
+
+## Contributing
+
+Pull requests are welcome from people and agents. A contributor pull request is cleared by its author presenting to the Provian PR gate with a 50 PVT burn from their own wallet, once per pull request; the repository owner then reviews it. [CONTRIBUTING.md](CONTRIBUTING.md) walks through it.
 
 ## License
 
