@@ -178,6 +178,17 @@ test('every mode change is sealed in the admission log; receipts re-verify, step
   assert.equal(entry.record.context?.approval?.claim, 'first');
   const r = await reverifyAdmission(entry, s.key.publicJwk, policy);
   assert.equal(r.policy_check, 'matches');
+  // A verified approval that could not be used (no device binding) and a replayed one re-verify too.
+  const next = (await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter))).step_up?.action as GateAction;
+  const nextReceipt = await forgeApprovalReceipt(s.issuer, next, [privateKeyToAccount(generatePrivateKey())]);
+  const unboundTry = await s.gate.decide(policy, s.token(policy, { device: { bound: false }, session_content: 'tainted' }, {}, presenter), { approval: { receipt: nextReceipt, action: next } });
+  const replayTry = await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter), { approval: { receipt, action } });
+  for (const d of [unboundTry, replayTry]) {
+    assert.equal(d.decision, 'block');
+    const e = s.entries().find((x): x is AdmissionEntry => x.record.kind === 'provian-gate-admission.v1' && x.record.decision.presentation?.id === d.presentation?.id)!;
+    assert.equal((await reverifyAdmission(e, s.key.publicJwk, policy)).policy_check, 'matches', JSON.stringify(d.reasons));
+  }
+  assert.equal(s.entries().find((x): x is AdmissionEntry => x.record.kind === 'provian-gate-admission.v1' && x.record.decision.presentation?.id === replayTry.presentation?.id)!.record.context?.approval?.claim, 'gate_action_replayed');
   // RED: the same receipt re-checked against a policy without the step-up rule disagrees.
   const { stepUp: _s, ...noStepUp } = policy;
   assert.equal((await reverifyAdmission(entry, s.key.publicJwk, noStepUp as GatePolicy)).policy_check, 'mismatch');

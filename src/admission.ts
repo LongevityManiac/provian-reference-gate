@@ -235,7 +235,9 @@ export async function reverifyAdmission(entry: AdmissionEntry | ModeChangeEntry,
         const v = await approvalVerdictFor(ctx.approval, policy, view, {
           jwks: record.verification.jwks, gate: { domain: record.decision.gate, publicJwk: trustedGateKey }, nowSeconds: record.verified_at_seconds,
         });
-        approval = v.ok ? (ctx.approval.claim === 'first' ? { ok: true, request_id: v.request_id } : { ok: false, reason: ctx.approval.claim }) : { ok: false, reason: v.reason };
+        // 'first': the single-use claim succeeded; 'not_claimed': the decision never reached it.
+        const claimed = ctx.approval.claim === 'first' || ctx.approval.claim === 'not_claimed';
+        approval = v.ok ? (claimed ? { ok: true, request_id: v.request_id } : { ok: false, reason: ctx.approval.claim }) : { ok: false, reason: v.reason };
       }
       const evaluation = evaluatePolicy(policy, view, {
         gateDomain: record.decision.gate, envelopePresenter: retained?.presenter, mode: ctx?.mode ?? 'enforce',
