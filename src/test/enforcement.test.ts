@@ -214,3 +214,12 @@ test('a mode change that cannot be logged does not take effect', async () => {
   assert.equal(gate.modeOf(counterpartyOnboarding), 'monitor');
   await assert.rejects(gate.setMode('x', 'lenient' as EnforcementMode), /unknown enforcement mode/);
 });
+
+test('a TPM-resident device key (tpm_p256) is a recognized scheme; RED: an unknown scheme is malformed', async () => {
+  const { readPresentationExtensions } = await import('../presentation-extensions.js');
+  const ok = readPresentationExtensions({ device: { ...BOUND, scheme: 'tpm_p256' } });
+  assert.deepEqual(ok.malformed, []);
+  assert.equal(ok.device?.bound === true ? ok.device.scheme : null, 'tpm_p256');
+  const bad = readPresentationExtensions({ device: { ...BOUND, scheme: 'tpm_p384' } });
+  assert.deepEqual(bad.malformed, ['device']);
+});

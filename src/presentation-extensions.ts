@@ -23,7 +23,7 @@ import { isRecord } from './canonical.js';
 
 export type SessionContent = 'clean' | 'tainted' | 'unknown';
 export type NonExportability = 'attested' | 'asserted';
-export type DeviceScheme = 'secure_enclave_p256' | 'tpm2_quote' | 'apple_app_attest' | 'android_key';
+export type DeviceScheme = 'secure_enclave_p256' | 'tpm2_quote' | 'apple_app_attest' | 'android_key' | 'tpm_p256';
 export type BoundVia = 'existing_device' | 'linked_human' | 'registration';
 
 export type DeviceFacts =
@@ -53,7 +53,7 @@ export const NO_EXTENSIONS: PresentationExtensions = {
   requestKeyThumbprint: null, device: null, sessionContent: 'unknown', standingHandle: null, malformed: [],
 };
 
-const SCHEMES: readonly string[] = ['secure_enclave_p256', 'tpm2_quote', 'apple_app_attest', 'android_key'];
+const SCHEMES: readonly string[] = ['secure_enclave_p256', 'tpm2_quote', 'apple_app_attest', 'android_key', 'tpm_p256'];
 const OPAQUE = /^[A-Za-z0-9_-]{16,128}$/;
 
 function parseDevice(v: unknown): DeviceFacts | 'malformed' {
