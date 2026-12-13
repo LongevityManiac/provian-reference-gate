@@ -75,10 +75,11 @@ test('device binding required: the challenge says so under the gate signature; a
   for (const extra of [{ device: { bound: false } }, {}]) {
     const d = await s.gate.decide(policy, s.token(policy, extra));
     assert.equal(d.decision, 'block');
-    assert.ok(d.reasons.includes('device_binding_required'), JSON.stringify(d.reasons));
+    // The verifier refuses it (the gate names its verifier's reason) — never an allow.
+    assert.ok(d.reasons.some((r) => r === 'device_binding_required' || r === 'local verify: device_binding_required'), JSON.stringify(d.reasons));
   }
   const malformed = await s.gate.decide(policy, s.token(policy, { device: { ...BOUND, non_exportability: 'trust-me' } }));
-  assert.ok(malformed.reasons.includes('presentation_extension_malformed: device'), JSON.stringify(malformed.reasons));
+  assert.ok(malformed.reasons.some((r) => r === 'presentation_extension_malformed: device' || r === 'local verify: malformed'), JSON.stringify(malformed.reasons));
 });
 
 test('request key: the presentation must commit the key that signed the request', async () => {

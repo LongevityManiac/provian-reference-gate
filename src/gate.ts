@@ -75,7 +75,7 @@ import { buildGateAction, claimGateAction, type GateAction } from './gate-action
 import { SessionRegistry } from './sessions.js';
 import type { DisclosureAnswer } from '@provian/agent-sdk';
 import { buildReport } from './report.js';
-import { captureAnchorObservations, anchorFetch } from './anchor-evidence.js';
+import { captureAnchorObservations, anchorFetch, anchorReader } from './anchor-evidence.js';
 import { AdmissionLogError, publicPresentationKeys, sealAdmission, sealModeChange, type AdmissionLog, type AdmissionRecord, type DecisionContext } from './admission.js';
 
 export const DEFAULT_RELAY_URL = 'https://api.provian.ai';
@@ -548,6 +548,7 @@ export class Gate {
       ...(this.rpcUrl !== undefined ? { rpcUrl: this.rpcUrl } : {}),
       nowSeconds: now,
       fetchFn: this.fetchFn,
+      readAnchor: anchorReader(this.anchorFetchFn), // the anchor read goes through this gate's own egress-checked transport
     });
     evidence.local = result;
     return result;

@@ -23,8 +23,9 @@ import { isRecord } from './canonical.js';
 import type { GateKey, Predicate } from './types.js';
 import type { CanonicalDisclosureRequest } from '@provian/agent-sdk';
 
+/** The `require` block (the same shape the SDK's challenge envelope carries). */
 export interface ChallengeRequire {
-  readonly device_binding: true;
+  readonly device_binding?: true;
 }
 
 /** A challenge envelope that may carry `require`. */

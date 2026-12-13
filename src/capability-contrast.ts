@@ -71,7 +71,10 @@ interface Ctx {
 const burnOf = (label: string): string => crypto.createHash('sha256').update(`illustrative-burn/${label}`).digest('hex');
 
 function tokenFor(ctx: Ctx, env: GateChallengeEnvelope, who: IllustrativePresenter, label: string, fields: PresentationFieldOptions = {}): string {
-  const f = presentationFields(who, fields);
+  // A challenge that requires a bound device gets one: a presenter with no bound device cannot present
+  // (the relay refuses before the burn), so the fresh key presents from a new, unapproved device.
+  const device = fields.device ?? (env.require?.device_binding === true && who.id !== 'established' ? ILLUSTRATIVE_DEVICES.unapproved : undefined);
+  const f = presentationFields(who, { ...fields, ...(device ? { device } : {}) });
   return forgeReputationToken({
     issuer: ctx.issuer, presenter: who.presenter, nowSeconds: ILLUSTRATIVE_NOW, facts: { ...who.facts, ...f.facts }, burnId: burnOf(label), held: who.held,
     challenge: { audience: env.audience, challenge: env.challenge, expiresAt: env.expiresAt as number, predicates: env.predicates ?? [], disclosures: env.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } },

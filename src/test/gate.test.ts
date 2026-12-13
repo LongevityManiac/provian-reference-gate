@@ -31,8 +31,10 @@ const GOOD_FACTS: Record<string, number> = {
   [`share.region_90d.${ILLUSTRATIVE_ATTESTATION.region}`]: 10_000,
 };
 
+// The anchor stub is on loopback, which the default anchor transport refuses by design; these
+// gates read it through plain fetch (no relay call is made: relayVerify is false).
 async function gateWith(issuer = makeIssuer(), extra: Partial<Parameters<typeof Gate.create>[0]> = {}): Promise<Gate> {
-  return Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW, rpcUrl: ANCHOR.url, ...extra });
+  return Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW, rpcUrl: ANCHOR.url, fetchFn: fetch, ...extra });
 }
 
 function tokenFor(gate: Gate, policy: GatePolicy, issuer: ReturnType<typeof makeIssuer>, facts: Record<string, number>, over: Partial<Parameters<typeof forgeReputationToken>[0]> = {}) {

@@ -112,6 +112,7 @@ export const ISSUER = 'https://provian.ai';
 export const STANDING_ALWAYS_PRESENT: Record<string, number> = {
   'standing.adverse_events': 0, 'standing.adverse_events_30d': 0, 'standing.adverse_events_90d': 0, 'standing.adverse_events_365d': 0,
   'standing.bond_active': 0, 'standing.open_bond_claims_against': 0, 'standing.invalidation_active': 0,
+  'standing.adverse_gate_outcomes': 0, 'standing.contested_gate_outcomes': 0,
 };
 
 /** Fields the relay never discloses raw — they exist only as predicate answers. */
@@ -214,6 +215,8 @@ export function forgeReputationToken(o: ForgeOptions): string {
   const binding = presentationBindingString({
     tier: 'reputation', presenterAddress: o.presenter.address, aud, chal: o.challenge.challenge, iat, exp, jti, burnId, claimsDigest: digest,
     ...(signed ? { requester, chalExp } : {}),
+    // A request key the presentation commits rides in the binding the presenter signs, as the relay's does.
+    ...(typeof o.extraPayload?.request_key_thumbprint === 'string' ? { requestKeyThumbprint: o.extraPayload.request_key_thumbprint } : {}),
   });
   const signature = crypto.createSign('SHA256').update(binding).sign(o.presenter.privateKey, 'hex');
   const facts: Record<string, number> = { ...o.facts };

@@ -138,7 +138,7 @@ export function establishedPresenter(): IllustrativePresenter {
 export type IllustrativeDevice =
   | { readonly bound: true; readonly scheme: 'tpm2_quote' | 'secure_enclave_p256' | 'apple_app_attest' | 'android_key';
       readonly non_exportability: 'attested' | 'asserted'; readonly device_ref: string; readonly continuity_days: number;
-      readonly witnessed_share_bps: number; readonly bound_via: 'existing_device' | 'linked_human' | 'registration' }
+      readonly witnessed_share_bps: number; readonly bound_via: 'existing_device' | 'linked_human' | 'registration' | 'unapproved' }
   | { readonly bound: false };
 
 const opaque = (label: string): string => crypto.createHash('sha256').update(`provian-reference-gate/illustrative/${label}`).digest('base64url');
@@ -148,6 +148,8 @@ const opaque = (label: string): string => crypto.createHash('sha256').update(`pr
 export const ILLUSTRATIVE_DEVICES = {
   attested: { bound: true, scheme: 'tpm2_quote', non_exportability: 'attested', device_ref: opaque('device/confidential-vm'), continuity_days: 372, witnessed_share_bps: 7_400, bound_via: 'registration' },
   asserted: { bound: true, scheme: 'secure_enclave_p256', non_exportability: 'asserted', device_ref: opaque('device/mac-se'), continuity_days: 51, witnessed_share_bps: 1_800, bound_via: 'existing_device' },
+  /** A new key on a device no approved device or person vouched for: bound, and it starts at zero. */
+  unapproved: { bound: true, scheme: 'secure_enclave_p256', non_exportability: 'asserted', device_ref: opaque('device/new-unapproved'), continuity_days: 0, witnessed_share_bps: 0, bound_via: 'unapproved' },
   none: { bound: false },
 } as const satisfies Record<string, IllustrativeDevice>;
 

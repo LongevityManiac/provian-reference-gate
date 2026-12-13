@@ -160,3 +160,23 @@ export function offlineAnchorCheck(token: string, observations: readonly AnchorO
   }
   return 'valid';
 }
+
+const VERIFY_ABI = [{ type: 'function', name: 'verifyPE', stateMutability: 'view',
+  inputs: [{ name: 'batchId', type: 'bytes32' }, { name: 'peHash', type: 'bytes32' }, { name: 'proof', type: 'bytes32[]' }],
+  outputs: [{ type: 'bool' }] }] as const;
+
+/** The SDK verifier's anchor read, over this gate's own outbound transport (the same one the
+ * receipt-time observations use): `verifyPE(batchId, leaf, proof)` on the pinned anchor. */
+export function anchorReader(fetchFn: typeof fetch = anchorFetch) {
+  return async (call: { rpcUrl: string; anchorAddress: string; batchId: string; leaf: string; proof: readonly string[] }): Promise<boolean> => {
+    const data = encodeFunctionData({ abi: VERIFY_ABI, functionName: 'verifyPE',
+      args: [call.batchId as Hex, call.leaf as Hex, call.proof as Hex[]] });
+    const response = await fetchFn(call.rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: call.anchorAddress, data }, 'latest'] }),
+      signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw new Error('RPC unavailable');
+    const body = await response.json() as { result?: unknown; error?: unknown };
+    if (body.error !== undefined || typeof body.result !== 'string') throw new Error('RPC refused');
+    return decodeFunctionResult({ abi: VERIFY_ABI, functionName: 'verifyPE', data: body.result as Hex }) === true;
+  };
+}

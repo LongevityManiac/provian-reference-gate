@@ -417,14 +417,12 @@ Identity
   No active day in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
-  No registered device bound this presentation.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
 Witnessed history
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
   No hardware-rooted act in the last 90 days.
-  Nothing says what the session read.
 Standing
   No adverse event on record.
   No open bond claim against it; no active invalidation.
@@ -441,8 +439,8 @@ Money witnessed
   No escrow completed as the provider.
 
 BLOCK
+  Refused: a field of the presentation is not in its stated shape (presentation_extension_malformed: device).
   Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required).
-  No registered device bound the presentation (asked: device.bound eq 1).
   The device key is not attested as non-exportable by the platform (asked: device.non_exportability eq 2).
   The bound device has too little continuity (asked: device.continuity_days gte 30).
   Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
@@ -842,14 +840,12 @@ Identity
   No active day in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
-  No registered device bound this presentation.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
 Witnessed history
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
   No hardware-rooted act in the last 90 days.
-  Nothing says what the session read.
 Standing
   No adverse event on record.
   No open bond claim against it; no active invalidation.
@@ -866,6 +862,7 @@ Money witnessed
   No escrow completed as the provider.
 
 BLOCK
+  Refused: a field of the presentation is not in its stated shape (presentation_extension_malformed: device).
   Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required).
   Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
