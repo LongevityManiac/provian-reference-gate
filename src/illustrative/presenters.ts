@@ -131,3 +131,69 @@ export function establishedPresenter(): IllustrativePresenter {
     held: [establishedCredential()],
   };
 }
+
+// ── The presentation fields a hardened presentation carries (device, session, handle, request key) ──
+
+/** A device statement as Provian signs it into a presentation. */
+export type IllustrativeDevice =
+  | { readonly bound: true; readonly scheme: 'tpm2_quote' | 'secure_enclave_p256' | 'apple_app_attest' | 'android_key';
+      readonly non_exportability: 'attested' | 'asserted'; readonly device_ref: string; readonly continuity_days: number;
+      readonly witnessed_share_bps: number; readonly bound_via: 'existing_device' | 'linked_human' | 'registration' }
+  | { readonly bound: false };
+
+const opaque = (label: string): string => crypto.createHash('sha256').update(`provian-reference-gate/illustrative/${label}`).digest('base64url');
+
+/** The established agent's devices: its Confidential VM (TPM-quoted, attested) and a Mac whose
+ *  Secure Enclave key is only asserted non-exportable (no verifiable platform attestation). */
+export const ILLUSTRATIVE_DEVICES = {
+  attested: { bound: true, scheme: 'tpm2_quote', non_exportability: 'attested', device_ref: opaque('device/confidential-vm'), continuity_days: 372, witnessed_share_bps: 7_400, bound_via: 'registration' },
+  asserted: { bound: true, scheme: 'secure_enclave_p256', non_exportability: 'asserted', device_ref: opaque('device/mac-se'), continuity_days: 51, witnessed_share_bps: 1_800, bound_via: 'existing_device' },
+  none: { bound: false },
+} as const satisfies Record<string, IllustrativeDevice>;
+
+export interface PresentationFieldOptions {
+  readonly device?: IllustrativeDevice;
+  readonly session_content?: 'clean' | 'tainted' | 'unknown';
+  readonly request_key_thumbprint?: string;
+  /** The handle for this key epoch (default: the presenter's first epoch). */
+  readonly key_epoch?: number;
+}
+
+/**
+ * The signed payload fields and the matching vocabulary facts for a presenter. Fresh: no device,
+ * session unknown. Established: its attested Confidential VM, a clean session.
+ */
+export function presentationFields(who: IllustrativePresenter, o: PresentationFieldOptions = {}): { payload: Record<string, unknown>; facts: Record<string, number> } {
+  const device = o.device ?? (who.id === 'established' ? ILLUSTRATIVE_DEVICES.attested : ILLUSTRATIVE_DEVICES.none);
+  const content = o.session_content ?? (device.bound ? 'clean' : 'unknown');
+  const payload: Record<string, unknown> = {
+    device, session_content: content, standing_handle: illustrativeHandle(who.id, o.key_epoch ?? 1),
+    ...(o.request_key_thumbprint ? { request_key_thumbprint: o.request_key_thumbprint } : {}),
+  };
+  const facts: Record<string, number> = {
+    'device.bound': device.bound ? 1 : 0,
+    'device.continuity_days': device.bound ? device.continuity_days : 0,
+    'device.witnessed_share_bps': device.bound ? device.witnessed_share_bps : 0,
+    'device.non_exportability': device.bound ? (device.non_exportability === 'attested' ? 2 : 1) : 0,
+    'session.content': content === 'clean' ? 2 : content === 'tainted' ? 1 : 0,
+  };
+  return { payload, facts };
+}
+
+/** The standing handle a presenter's presentations carry in a key epoch (a rotation starts the next). */
+export function illustrativeHandle(id: string, epoch: number): string {
+  return opaque(`handle/${id}/${epoch}`);
+}
+
+/** A deterministic Ed25519 request key from a public label (TEST key). */
+export function illustrativeRequestKey(label: string): { privateKey: crypto.KeyObject; publicJwk: { kty: 'OKP'; crv: 'Ed25519'; x: string }; thumbprint: string } {
+  const privateKey = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed(`request-key/${label}`)]), format: 'der', type: 'pkcs8' });
+  const x = (crypto.createPublicKey(privateKey).export({ format: 'jwk' }) as { x: string }).x;
+  const thumbprint = crypto.createHash('sha256').update(`{"crv":"Ed25519","kty":"OKP","x":"${x}"}`).digest('base64url');
+  return { privateKey, publicJwk: { kty: 'OKP', crv: 'Ed25519', x }, thumbprint };
+}
+
+/** A deterministic secp256k1 private key (hex) for an illustrative approver. */
+export function illustrativeApproverKey(label: string): `0x${string}` {
+  return `0x${seed(`approver/${label}`).toString('hex')}`;
+}

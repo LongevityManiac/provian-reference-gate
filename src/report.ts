@@ -291,9 +291,44 @@ function standingFailure(p: Predicate): string {
   return `Standing does not meet ${describePredicate(p)}`;
 }
 
+/** The device that bound the presentation, as Provian signed it — attested and asserted said plainly. */
+function deviceLine(view: VerifiedView): ReportLine | null {
+  const d = view.extensions?.device;
+  if (!d) return null;
+  if (!d.bound) return { text: 'No registered device bound this presentation.', fields: ['device.bound'], source: 'disclosed' };
+  const nx = d.non_exportability === 'attested'
+    ? 'its key is non-exportable, attested by the platform'
+    : 'its key is non-exportable only as the device asserts it — no platform attestation backs that';
+  const share = `${fmt(d.witnessed_share_bps / 100)}%`;
+  return {
+    text: `Bound to a registered device (${d.scheme}): ${nx}; ${fmt(d.continuity_days)} ${d.continuity_days === 1 ? 'day' : 'days'} of continuity, ${share} of its witnessed acts.`,
+    fields: ['device.bound', 'device.non_exportability', 'device.continuity_days', 'device.witnessed_share_bps'], source: 'disclosed',
+  };
+}
+
+/** What the device's observer saw the session read (only on presentations that state a device). */
+function sessionLine(view: VerifiedView): ReportLine | null {
+  const ext = view.extensions;
+  if (!ext || ext.device === null) return null;
+  const text = ext.sessionContent === 'clean' ? 'The session read only input its device witnessed.'
+    : ext.sessionContent === 'tainted' ? 'The session read input no one witnessed (a web page, email, file, tool output or unknown tool description).'
+    : 'Nothing says what the session read.';
+  return { text, fields: ['session.content'], source: 'disclosed' };
+}
+
+const DEVICE_FIELD_TEXT: Readonly<Record<string, string>> = {
+  'device.bound': 'No registered device bound the presentation',
+  'device.non_exportability': 'The device key is not attested as non-exportable by the platform',
+  'device.continuity_days': 'The bound device has too little continuity',
+  'device.witnessed_share_bps': 'Too little of its witnessed work came from the bound device',
+  'session.content': 'The session did not read only witnessed input',
+};
+
 /** Turn a gate reason ("false: work.witnessed_90d gte 25") into the sentence it stands for. */
 function reasonSentence(reason: string, view: VerifiedView | null, predicates: readonly Predicate[]): string {
   const m = /^(false|not answered): (.+)$/.exec(reason);
+  const deviceField = m ? Object.keys(DEVICE_FIELD_TEXT).find((f) => (m[2] ?? '').startsWith(`${f} `)) : undefined;
+  if (m && deviceField && m[1] === 'false') return `${DEVICE_FIELD_TEXT[deviceField]} (asked: ${m[2]})`;
   if (m && view) {
     const p = predicates.find((q) => describePredicate(q) === m[2]);
     const answered = p ? view.predicates.find((a) => samePredicate(a, p)) : undefined;
@@ -346,6 +381,8 @@ export function buildReport(input: {
     if (heading === 'Standing') return { heading, lines: standingLines(view) };
     const fields = SECTION_FIELDS[heading];
     const lines = fields.map((f) => lineFor(f, view, nowMs)).filter((l): l is ReportLine => l !== null);
+    if (heading === 'Identity') { const d = deviceLine(view); if (d) lines.push(d); }
+    if (heading === 'Witnessed history') { const c = sessionLine(view); if (c) lines.push(c); }
     if (heading === 'Witnessed history') {
       // The attestation facts a gate asked of every act, and the records a challenge named.
       for (const p of view.predicates) { const l = attestationShareLine(p); if (l) lines.push(l); }

@@ -461,11 +461,15 @@ export class Gate {
     let stepUp: StepUpRequirement | undefined;
     if (evaluation.stepUpReasons.length > 0) {
       const scope = policy.stepUpScope ?? 'step_up';
+      const written = policy.stepUpAction?.(view, evaluation.stepUpReasons) ?? {
+        text: `${policy.action} at ${this.domain}, for ${view.presenterAddress}, with the narrower scope "${scope}". The presenter's record did not meet: ${evaluation.stepUpReasons.join('; ')}.`,
+        fields: { presenter: view.presenterAddress, objections: [...evaluation.stepUpReasons] },
+      };
       const action = view.presenterWalletId ? buildGateAction({
         gate: this.domain, key: this.key, action_class: actionClassOf(policy), nowSeconds: now,
-        text: `${policy.action} at ${this.domain}, for ${view.presenterAddress}, with the narrower scope "${scope}". The presenter's record did not meet: ${evaluation.stepUpReasons.join('; ')}.`,
-        fields: { policy: policy.slug, scope, presenter: view.presenterAddress, objections: [...evaluation.stepUpReasons] },
+        text: written.text, fields: { ...written.fields, policy: policy.slug, scope },
         agent: { wallet_id: view.presenterWalletId, address: view.presenterAddress },
+        ...(policy.stepUpApprovers ? { approvers: policy.stepUpApprovers } : {}),
       }) : undefined;
       stepUp = { device_binding: true, gate_approval: true, scope, reasons: evaluation.stepUpReasons, ...(action ? { action } : {}) };
     }
