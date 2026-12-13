@@ -1150,7 +1150,7 @@ not records of real actors.**
 | `GATE_MODES` | every class enforces | `<action class>=monitor\|step_up\|enforce`, comma-separated; each configured mode is sealed into the admission log at start |
 | `GATE_REQUIRE_DEVICE_BINDING` | none | Policy slugs (or `all`) whose challenges require a device-bound presentation |
 | `GATE_SESSION_CONTENT_STEP_UP` | none | Policy slugs (or `all`) where a tainted or unknown session steps up to a gate-written approval |
-| `GATE_FEED_URL` | unset | The standing feed's CDN base URL (https). Unset: no bound-session windows; every request presents afresh |
+| `GATE_FEED_URL` | unset | The standing feed's base URL (https). Provian publishes it at `https://storage.googleapis.com/provian-ai-standing-feed`. Unset: no bound-session windows; every request presents afresh |
 | `GATE_FEED_MAX_STALENESS_SECONDS` | `900` | A feed head older than this suspends every window |
 | `GATE_FEED_POLL_SECONDS` | `60` | How often the feed is polled |
 | `GATE_SESSION_TTL_SECONDS` | `900` | A bound-session window's lifetime |
