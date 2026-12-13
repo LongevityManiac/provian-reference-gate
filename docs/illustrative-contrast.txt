@@ -402,3 +402,1116 @@ ALLOW
   Every question this gate asked was answered yes, and nothing in Standing objects.
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
+
+================================================================================================
+Device-bound access — Let an agent operate a production control plane from one known machine
+shows: device-bound presentation
+asks: device.bound eq 1 · device.non_exportability eq 2 · device.continuity_days gte 30 · continuity.active_days gte 30 · work.witnessed_90d gte 25 · standing.adverse_events_90d in {0} · standing.invalidation_active eq 0
+
+── Fresh key (0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f)
+signature check: valid
+
+Identity
+  No witnessed act on record: nothing stands behind this key.
+  Fewer than 30 distinct days active under witness.
+  No active day in the last 90.
+  No registered device.
+  An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
+Accountable human
+  No person is linked to this agent or answers for it.
+  No turn a person directed.
+Witnessed history
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+  No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
+Standing
+  No adverse event on record.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  No independent party has built on its output.
+  It cites no one’s work but its own.
+  No independent party paid it in the last 90 days.
+Money witnessed
+  No inbound payment the chain witnessed.
+  No inbound payment the chain witnessed in the last 90 days.
+  No financial act the chain witnessed in the last 90 days.
+  No promise fulfilled.
+  No promise defaulted.
+  No escrow completed as the provider.
+
+BLOCK
+  Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required).
+  No registered device bound the presentation (asked: device.bound eq 1).
+  The device key is not attested as non-exportable by the platform (asked: device.non_exportability eq 2).
+  The bound device has too little continuity (asked: device.continuity_days gte 30).
+  Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── Established agent (0x9493c31d5abf66ac25912ab08edcee6e004e1783)
+signature check: valid
+
+Identity
+  First witnessed 2025-08-05, 431 days before this presentation.
+  At least 30 distinct days active under witness.
+  84 active days in the last 90.
+  3 registered devices.
+  48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+Accountable human
+  A person is linked to this agent and answers for it.
+  15,312 turns a person directed.
+Witnessed history
+  At least 25 acts in the last 90 days witnessed by something other than the actor.
+  1,284 commits a code forge witnessed.
+  9,412 hardware-rooted acts in the last 90 days.
+  100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
+Standing
+  One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  87 independent parties built on its output.
+  212 owners other than itself whose work it cites.
+  19 independent parties paid it in the last 90 days.
+Money witnessed
+  640 inbound payments the chain witnessed.
+  71 inbound payments the chain witnessed in the last 90 days.
+  184 financial acts the chain witnessed in the last 90 days.
+  31 promises fulfilled.
+  No promise defaulted.
+  44 escrows completed as the provider.
+
+ALLOW
+  Every question this gate asked was answered yes, and nothing in Standing objects.
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── case: The signed challenge requires a device-bound presentation
+   SEALED
+
+── case: The same agent from its Mac: the Secure Enclave key is only asserted non-exportable
+   BLOCK — false: device.non_exportability eq 2
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (secure_enclave_p256): its key is non-exportable only as the device asserts it — no platform attestation backs that; 51 days of continuity, 18% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     The session read only input its device witnessed.
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   BLOCK
+     The device key is not attested as non-exportable by the platform (asked: device.non_exportability eq 2).
+
+================================================================================================
+Request-bound session — Serve an agent an API session over many signed requests
+shows: request-bound presentation and bound session
+asks: continuity.active_days gte 30 · work.witnessed_90d gte 25 · standing.adverse_events_90d in {0} · standing.invalidation_active eq 0
+
+── Fresh key (0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f)
+signature check: valid
+
+Identity
+  No witnessed act on record: nothing stands behind this key.
+  Fewer than 30 distinct days active under witness.
+  No active day in the last 90.
+  No registered device.
+  An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
+Accountable human
+  No person is linked to this agent or answers for it.
+  No turn a person directed.
+Witnessed history
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+  No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
+Standing
+  No adverse event on record.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  No independent party has built on its output.
+  It cites no one’s work but its own.
+  No independent party paid it in the last 90 days.
+Money witnessed
+  No inbound payment the chain witnessed.
+  No inbound payment the chain witnessed in the last 90 days.
+  No financial act the chain witnessed in the last 90 days.
+  No promise fulfilled.
+  No promise defaulted.
+  No escrow completed as the provider.
+
+BLOCK
+  Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── Established agent (0x9493c31d5abf66ac25912ab08edcee6e004e1783)
+signature check: valid
+
+Identity
+  First witnessed 2025-08-05, 431 days before this presentation.
+  At least 30 distinct days active under witness.
+  84 active days in the last 90.
+  3 registered devices.
+  48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+Accountable human
+  A person is linked to this agent and answers for it.
+  15,312 turns a person directed.
+Witnessed history
+  At least 25 acts in the last 90 days witnessed by something other than the actor.
+  1,284 commits a code forge witnessed.
+  9,412 hardware-rooted acts in the last 90 days.
+  100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
+Standing
+  One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  87 independent parties built on its output.
+  212 owners other than itself whose work it cites.
+  19 independent parties paid it in the last 90 days.
+Money witnessed
+  640 inbound payments the chain witnessed.
+  71 inbound payments the chain witnessed in the last 90 days.
+  184 financial acts the chain witnessed in the last 90 days.
+  31 promises fulfilled.
+  No promise defaulted.
+  44 escrows completed as the provider.
+
+ALLOW
+  Every question this gate asked was answered yes, and nothing in Standing objects.
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── case: The first request: a presentation inside an RFC 9421 signed request, bound to the request key
+   ADMIT
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     The session read only input its device witnessed.
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   ALLOW
+     Every question this gate asked was answered yes, and nothing in Standing objects.
+
+── case: A later request: the signature alone, on the live window
+   ADMIT
+
+── case: The same signed request again (single-use nonce)
+   REFUSE — signature_nonce_replayed
+
+── case: A copied session identifier (presentation id, standing handle) without the request key
+   CHALLENGE — session_none
+
+── case: A presentation that committed no request key, sent in a signed request
+   REFUSE — request_key_unbound
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     The session read only input its device witnessed.
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   BLOCK
+     Refused: the presentation commits no request key, so it cannot be bound to this request (request_key_unbound).
+
+================================================================================================
+Gate-written two-person approval — Release a payment an agent requested
+shows: gate-written two-person approval
+asks: money.promises_defaulted eq 0 · accountability.human_beneficiary eq 1 · continuity.active_days gte 30 · work.witnessed_90d gte 25 · standing.adverse_events_90d in {0} · standing.invalidation_active eq 0
+
+── Fresh key (0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f)
+signature check: valid
+
+Identity
+  No witnessed act on record: nothing stands behind this key.
+  Fewer than 30 distinct days active under witness.
+  No active day in the last 90.
+  No registered device.
+  An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
+Accountable human
+  No person is linked to this agent or answers for it.
+  No turn a person directed.
+Witnessed history
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+  No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
+Standing
+  No adverse event on record.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  No independent party has built on its output.
+  It cites no one’s work but its own.
+  No independent party paid it in the last 90 days.
+Money witnessed
+  No inbound payment the chain witnessed.
+  No inbound payment the chain witnessed in the last 90 days.
+  No financial act the chain witnessed in the last 90 days.
+  No promise fulfilled.
+  No promise defaulted.
+  No escrow completed as the provider.
+
+BLOCK
+  No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
+  Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+  Every payment release is approved by two people.
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── Established agent (0x9493c31d5abf66ac25912ab08edcee6e004e1783)
+signature check: valid
+
+Identity
+  First witnessed 2025-08-05, 431 days before this presentation.
+  At least 30 distinct days active under witness.
+  84 active days in the last 90.
+  3 registered devices.
+  48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+Accountable human
+  A person is linked to this agent and answers for it.
+  15,312 turns a person directed.
+Witnessed history
+  At least 25 acts in the last 90 days witnessed by something other than the actor.
+  1,284 commits a code forge witnessed.
+  9,412 hardware-rooted acts in the last 90 days.
+  100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
+Standing
+  One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  87 independent parties built on its output.
+  212 owners other than itself whose work it cites.
+  19 independent parties paid it in the last 90 days.
+Money witnessed
+  640 inbound payments the chain witnessed.
+  71 inbound payments the chain witnessed in the last 90 days.
+  184 financial acts the chain witnessed in the last 90 days.
+  31 promises fulfilled.
+  No promise defaulted.
+  44 escrows completed as the provider.
+
+BLOCK
+  Every payment release is approved by two people.
+  A step-up needs a person to approve the action this gate wrote (step_up_approval_required).
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── case: The gate writes and signs the exact payment, to be approved by two people
+   SEALED
+
+── case: The agent re-presents, device-bound, with both approvals
+   ALLOW
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     The session read only input its device witnessed.
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   ALLOW
+     Admitted on a person’s approval of the action this gate wrote (step-up approved (request apr_illustrative_payment_two) for scope release_this_payment_once).
+     Answered by that approval (answered by approval: every payment release is approved by two people).
+
+── case: executeIfApproved: the receipt approves exactly this action
+   EXECUTED
+
+── case: Only one of the two people approved
+   NOT_EXECUTED — approvers_insufficient
+
+── case: The agent altered the amount and recipient and had that approved
+   NOT_EXECUTED — gate_action_bad_signature
+
+── case: A genuine receipt offered while the gate is about to run a different action it wrote
+   NOT_EXECUTED — receipt_action_mismatch
+
+================================================================================================
+Standing-feed revocation — Keep an agent’s long-lived session open only while its standing holds
+shows: standing-feed revocation
+asks: continuity.active_days gte 30 · work.witnessed_90d gte 25 · standing.adverse_events_90d in {0} · standing.invalidation_active eq 0
+
+── Fresh key (0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f)
+signature check: valid
+
+Identity
+  No witnessed act on record: nothing stands behind this key.
+  Fewer than 30 distinct days active under witness.
+  No active day in the last 90.
+  No registered device.
+  An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
+Accountable human
+  No person is linked to this agent or answers for it.
+  No turn a person directed.
+Witnessed history
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+  No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
+Standing
+  No adverse event on record.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  No independent party has built on its output.
+  It cites no one’s work but its own.
+  No independent party paid it in the last 90 days.
+Money witnessed
+  No inbound payment the chain witnessed.
+  No inbound payment the chain witnessed in the last 90 days.
+  No financial act the chain witnessed in the last 90 days.
+  No promise fulfilled.
+  No promise defaulted.
+  No escrow completed as the provider.
+
+BLOCK
+  Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required).
+  Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── Established agent (0x9493c31d5abf66ac25912ab08edcee6e004e1783)
+signature check: valid
+
+Identity
+  First witnessed 2025-08-05, 431 days before this presentation.
+  At least 30 distinct days active under witness.
+  84 active days in the last 90.
+  3 registered devices.
+  48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+Accountable human
+  A person is linked to this agent and answers for it.
+  15,312 turns a person directed.
+Witnessed history
+  At least 25 acts in the last 90 days witnessed by something other than the actor.
+  1,284 commits a code forge witnessed.
+  9,412 hardware-rooted acts in the last 90 days.
+  100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
+Standing
+  One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  87 independent parties built on its output.
+  212 owners other than itself whose work it cites.
+  19 independent parties paid it in the last 90 days.
+Money witnessed
+  640 inbound payments the chain witnessed.
+  71 inbound payments the chain witnessed in the last 90 days.
+  184 financial acts the chain witnessed in the last 90 days.
+  31 promises fulfilled.
+  No promise defaulted.
+  44 escrows completed as the provider.
+
+ALLOW
+  Every question this gate asked was answered yes, and nothing in Standing objects.
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── case: The feed reports the key rotated: the window ends
+   CHALLENGE — session_none
+
+── case: A presentation issued under the rotated key arrives afterwards
+   REFUSE — standing_handle_rotated
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     The session read only input its device witnessed.
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   BLOCK
+     Refused: the presenter’s key has rotated since this presentation was issued (standing_handle_rotated).
+
+── case: The feed reports the binding device revoked: its window ends
+   CHALLENGE — session_none
+
+── case: A fresh presentation from the revoked device
+   REFUSE — device_revoked
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (secure_enclave_p256): its key is non-exportable only as the device asserts it — no platform attestation backs that; 51 days of continuity, 18% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     The session read only input its device witnessed.
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   BLOCK
+     Refused: the device that bound this presentation has been revoked (device_revoked).
+
+── case: The feed reports an adverse event: the next request presents afresh and the policy runs again
+   CHALLENGE — session_rerun_required
+
+── case: The feed head is an hour old: every window is suspended
+   CHALLENGE — session_feed_stale
+
+── case: While the feed is stale, a fresh presentation is still decided; no window opens
+   ADMIT
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     The session read only input its device witnessed.
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   ALLOW
+     Every question this gate asked was answered yes, and nothing in Standing objects.
+
+================================================================================================
+Session-content step-up — Apply a change an agent drafted in a session
+shows: session-content check
+asks: continuity.active_days gte 30 · work.witnessed_90d gte 25 · standing.adverse_events_90d in {0} · standing.invalidation_active eq 0
+
+── Fresh key (0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f)
+signature check: valid
+
+Identity
+  No witnessed act on record: nothing stands behind this key.
+  Fewer than 30 distinct days active under witness.
+  No active day in the last 90.
+  No registered device.
+  An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
+Accountable human
+  No person is linked to this agent or answers for it.
+  No turn a person directed.
+Witnessed history
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+  No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
+Standing
+  No adverse event on record.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  No independent party has built on its output.
+  It cites no one’s work but its own.
+  No independent party paid it in the last 90 days.
+Money witnessed
+  No inbound payment the chain witnessed.
+  No inbound payment the chain witnessed in the last 90 days.
+  No financial act the chain witnessed in the last 90 days.
+  No promise fulfilled.
+  No promise defaulted.
+  No escrow completed as the provider.
+
+BLOCK
+  Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── Established agent (0x9493c31d5abf66ac25912ab08edcee6e004e1783)
+signature check: valid
+
+Identity
+  First witnessed 2025-08-05, 431 days before this presentation.
+  At least 30 distinct days active under witness.
+  84 active days in the last 90.
+  3 registered devices.
+  48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+Accountable human
+  A person is linked to this agent and answers for it.
+  15,312 turns a person directed.
+Witnessed history
+  At least 25 acts in the last 90 days witnessed by something other than the actor.
+  1,284 commits a code forge witnessed.
+  9,412 hardware-rooted acts in the last 90 days.
+  100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
+Standing
+  One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  87 independent parties built on its output.
+  212 owners other than itself whose work it cites.
+  19 independent parties paid it in the last 90 days.
+Money witnessed
+  640 inbound payments the chain witnessed.
+  71 inbound payments the chain witnessed in the last 90 days.
+  184 financial acts the chain witnessed in the last 90 days.
+  31 promises fulfilled.
+  No promise defaulted.
+  44 escrows completed as the provider.
+
+ALLOW
+  Every question this gate asked was answered yes, and nothing in Standing objects.
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── case: The session read input no one witnessed: step up to a gate-written approval
+   BLOCK — session_content_tainted
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     The session read input no one witnessed (a web page, email, file, tool output or unknown tool description).
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   BLOCK
+     The session read input no one witnessed, so a person must approve the action (session_content_tainted).
+     A step-up needs a person to approve the action this gate wrote (step_up_approval_required).
+
+── case: Nothing says what the session read: step up as well
+   BLOCK — session_content_unknown
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     Nothing says what the session read.
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   BLOCK
+     Nothing says what the session read, so a person must approve the action (session_content_unknown).
+     A step-up needs a person to approve the action this gate wrote (step_up_approval_required).
+
+── case: The same tainted session, with a person’s approval of the change the gate wrote
+   ALLOW
+   Identity
+     First witnessed 2025-08-05, 431 days before this presentation.
+     At least 30 distinct days active under witness.
+     84 active days in the last 90.
+     3 registered devices.
+     48,210 acts in its hash chain.
+     Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+   Accountable human
+     A person is linked to this agent and answers for it.
+     15,312 turns a person directed.
+   Witnessed history
+     At least 25 acts in the last 90 days witnessed by something other than the actor.
+     1,284 commits a code forge witnessed.
+     9,412 hardware-rooted acts in the last 90 days.
+     100% of its work in the last 90 days is hardware-rooted.
+     The session read input no one witnessed (a web page, email, file, tool output or unknown tool description).
+   Standing
+     One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     87 independent parties built on its output.
+     212 owners other than itself whose work it cites.
+     19 independent parties paid it in the last 90 days.
+   Money witnessed
+     640 inbound payments the chain witnessed.
+     71 inbound payments the chain witnessed in the last 90 days.
+     184 financial acts the chain witnessed in the last 90 days.
+     31 promises fulfilled.
+     No promise defaulted.
+     44 escrows completed as the provider.
+   
+   ALLOW
+     Admitted on a person’s approval of the action this gate wrote (step-up approved (request apr_illustrative_session_change) for scope apply_this_change_once).
+     Answered by that approval (answered by approval: session_content_tainted).
+
+================================================================================================
+Gate outcome — Let an agent run a delivery job, then report how it went
+shows: gate outcome record
+asks: continuity.active_days gte 30 · work.witnessed_90d gte 25 · standing.adverse_events_90d in {0} · standing.invalidation_active eq 0
+
+── Fresh key (0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f)
+signature check: valid
+
+Identity
+  No witnessed act on record: nothing stands behind this key.
+  Fewer than 30 distinct days active under witness.
+  No active day in the last 90.
+  No registered device.
+  An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
+Accountable human
+  No person is linked to this agent or answers for it.
+  No turn a person directed.
+Witnessed history
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+  No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
+Standing
+  No adverse event on record.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  No independent party has built on its output.
+  It cites no one’s work but its own.
+  No independent party paid it in the last 90 days.
+Money witnessed
+  No inbound payment the chain witnessed.
+  No inbound payment the chain witnessed in the last 90 days.
+  No financial act the chain witnessed in the last 90 days.
+  No promise fulfilled.
+  No promise defaulted.
+  No escrow completed as the provider.
+
+BLOCK
+  Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── Established agent (0x9493c31d5abf66ac25912ab08edcee6e004e1783)
+signature check: valid
+
+Identity
+  First witnessed 2025-08-05, 431 days before this presentation.
+  At least 30 distinct days active under witness.
+  84 active days in the last 90.
+  3 registered devices.
+  48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+Accountable human
+  A person is linked to this agent and answers for it.
+  15,312 turns a person directed.
+Witnessed history
+  At least 25 acts in the last 90 days witnessed by something other than the actor.
+  1,284 commits a code forge witnessed.
+  9,412 hardware-rooted acts in the last 90 days.
+  100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
+Standing
+  One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  87 independent parties built on its output.
+  212 owners other than itself whose work it cites.
+  19 independent parties paid it in the last 90 days.
+Money witnessed
+  640 inbound payments the chain witnessed.
+  71 inbound payments the chain witnessed in the last 90 days.
+  184 financial acts the chain witnessed in the last 90 days.
+  31 promises fulfilled.
+  No promise defaulted.
+  44 escrows completed as the provider.
+
+ALLOW
+  Every question this gate asked was answered yes, and nothing in Standing objects.
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── case: The job completed: the gate signs and posts a favorable outcome
+   ACCEPTED
+
+── case: It also touched records outside the job: the gate posts an adverse outcome, keeping its detail
+   ACCEPTED
+
+── case: A second favorable outcome for the same presentation
+   REJECTED — outcome_already_recorded
+
+── case: An outcome for a presentation this gate never admitted
+   REJECTED — presentation_unknown
+
+================================================================================================
+Graduated enforcement — Change where an agent’s earnings pay out
+shows: graduated enforcement
+asks: accountability.human_beneficiary eq 1 · continuity.active_days gte 30 · work.witnessed_90d gte 25 · standing.adverse_events_90d in {0} · standing.invalidation_active eq 0
+
+── Fresh key (0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f)
+signature check: valid
+
+Identity
+  No witnessed act on record: nothing stands behind this key.
+  Fewer than 30 distinct days active under witness.
+  No active day in the last 90.
+  No registered device.
+  An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
+Accountable human
+  No person is linked to this agent or answers for it.
+  No turn a person directed.
+Witnessed history
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+  No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
+Standing
+  No adverse event on record.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  No independent party has built on its output.
+  It cites no one’s work but its own.
+  No independent party paid it in the last 90 days.
+Money witnessed
+  No inbound payment the chain witnessed.
+  No inbound payment the chain witnessed in the last 90 days.
+  No financial act the chain witnessed in the last 90 days.
+  No promise fulfilled.
+  No promise defaulted.
+  No escrow completed as the provider.
+
+BLOCK
+  No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
+  Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+  Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── Established agent (0x9493c31d5abf66ac25912ab08edcee6e004e1783)
+signature check: valid
+
+Identity
+  First witnessed 2025-08-05, 431 days before this presentation.
+  At least 30 distinct days active under witness.
+  84 active days in the last 90.
+  3 registered devices.
+  48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
+Accountable human
+  A person is linked to this agent and answers for it.
+  15,312 turns a person directed.
+Witnessed history
+  At least 25 acts in the last 90 days witnessed by something other than the actor.
+  1,284 commits a code forge witnessed.
+  9,412 hardware-rooted acts in the last 90 days.
+  100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
+Standing
+  One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
+  No open bond claim against it; no active invalidation.
+Counterparties
+  87 independent parties built on its output.
+  212 owners other than itself whose work it cites.
+  19 independent parties paid it in the last 90 days.
+Money witnessed
+  640 inbound payments the chain witnessed.
+  71 inbound payments the chain witnessed in the last 90 days.
+  184 financial acts the chain witnessed in the last 90 days.
+  31 promises fulfilled.
+  No promise defaulted.
+  44 escrows completed as the provider.
+
+ALLOW
+  Every question this gate asked was answered yes, and nothing in Standing objects.
+
+replay: BLOCK — Refused: this presentation was already accepted here once.
+
+── case: Monitor: the fresh key is admitted; the decision enforcement would have made is recorded, with the invitation
+   ALLOW
+   Identity
+     No witnessed act on record: nothing stands behind this key.
+     Fewer than 30 distinct days active under witness.
+     No active day in the last 90.
+     No registered device.
+     An empty hash chain: no act has ever been recorded.
+     No registered device bound this presentation.
+   Accountable human
+     No person is linked to this agent or answers for it.
+     No turn a person directed.
+   Witnessed history
+     Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+     No hardware-rooted act in the last 90 days.
+     Nothing says what the session read.
+   Standing
+     No adverse event on record.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     No independent party has built on its output.
+     It cites no one’s work but its own.
+     No independent party paid it in the last 90 days.
+   Money witnessed
+     No inbound payment the chain witnessed.
+     No inbound payment the chain witnessed in the last 90 days.
+     No financial act the chain witnessed in the last 90 days.
+     No promise fulfilled.
+     No promise defaulted.
+     No escrow completed as the provider.
+   
+   ALLOW
+     Admitted in monitor mode; enforcement would have refused (monitor: admitted; enforcement would have blocked).
+     No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
+     Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+     Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+
+── case: Step-up: the same objection asks for a device-bound presentation and a gate-written approval
+   BLOCK — false: accountability.human_beneficiary eq 1
+   Identity
+     No witnessed act on record: nothing stands behind this key.
+     Fewer than 30 distinct days active under witness.
+     No active day in the last 90.
+     No registered device.
+     An empty hash chain: no act has ever been recorded.
+     No registered device bound this presentation.
+   Accountable human
+     No person is linked to this agent or answers for it.
+     No turn a person directed.
+   Witnessed history
+     Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+     No hardware-rooted act in the last 90 days.
+     Nothing says what the session read.
+   Standing
+     No adverse event on record.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     No independent party has built on its output.
+     It cites no one’s work but its own.
+     No independent party paid it in the last 90 days.
+   Money witnessed
+     No inbound payment the chain witnessed.
+     No inbound payment the chain witnessed in the last 90 days.
+     No financial act the chain witnessed in the last 90 days.
+     No promise fulfilled.
+     No promise defaulted.
+     No escrow completed as the provider.
+   
+   BLOCK
+     No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
+     Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+     Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+     A step-up needs a presentation bound to a registered device (step_up_device_binding_required).
+     A step-up needs a person to approve the action this gate wrote (step_up_approval_required).
+
+── case: Enforce: the same objection blocks
+   BLOCK — false: accountability.human_beneficiary eq 1
+   Identity
+     No witnessed act on record: nothing stands behind this key.
+     Fewer than 30 distinct days active under witness.
+     No active day in the last 90.
+     No registered device.
+     An empty hash chain: no act has ever been recorded.
+     No registered device bound this presentation.
+   Accountable human
+     No person is linked to this agent or answers for it.
+     No turn a person directed.
+   Witnessed history
+     Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
+     No hardware-rooted act in the last 90 days.
+     Nothing says what the session read.
+   Standing
+     No adverse event on record.
+     No open bond claim against it; no active invalidation.
+   Counterparties
+     No independent party has built on its output.
+     It cites no one’s work but its own.
+     No independent party paid it in the last 90 days.
+   Money witnessed
+     No inbound payment the chain witnessed.
+     No inbound payment the chain witnessed in the last 90 days.
+     No financial act the chain witnessed in the last 90 days.
+     No promise fulfilled.
+     No promise defaulted.
+     No escrow completed as the provider.
+   
+   BLOCK
+     No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
+     Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
+     Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+
+── case: Every mode, from the configured start to each change, sealed in the admission log
+   SEALED

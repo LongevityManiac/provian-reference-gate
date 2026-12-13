@@ -187,7 +187,7 @@ that hostname when a presenter presents against your challenge.
 | `POST /gates/<policy>/decide` `{ "token": "…", "approval"?: { "receipt", "action" } }` | Verify once, evaluate, decide → `200` allow / `403` block, body = the decision with its report |
 | any method `/gates/<policy>/resource` | The request-signed flow: `401` (or `402` for a paid resource) with the signed challenge, then a request-bound presentation, then a bound session window |
 
-`<policy>` is one of `counterparty-onboarding`, `payment-rail`, `repository-merge`, `mission-critical-action`, `sensitive-site`.
+`<policy>` is one of the five worked examples (`counterparty-onboarding`, `payment-rail`, `repository-merge`, `mission-critical-action`, `sensitive-site`) or the seven capability examples (`device-bound-access`, `request-bound-session`, `gate-written-approval`, `standing-feed-revocation`, `session-content-step-up`, `gate-outcome`, `graduated-enforcement`).
 
 The same path as two commands, no HTTP:
 
@@ -1095,6 +1095,23 @@ its rule over the named disclosure in `disclosed(view)`. A vocabulary field the 
 produced reads 0, so an attestation share or a forge-witnessed count is a hard requirement that
 cannot fail open; a named record the presenter does not hold comes back as nothing, signed.
 
+## The seven capability examples
+
+Each adds exactly one capability on top of the same baseline (`continuity.active_days gte 30` ·
+`work.witnessed_90d gte 25` · `standing.adverse_events_90d in {0}` · `standing.invalidation_active eq 0`).
+Each runs on both fixture presenters, is replayed, and records the cases that show the capability
+(`cases` in the contrast record).
+
+| Policy | Shows | The case that shows it |
+|---|---|---|
+| [`device-bound-access`](src/examples/device-bound-access.ts) | The challenge requires a device-bound presentation; asks `device.bound eq 1` · `device.non_exportability eq 2` (attested) · `device.continuity_days gte 30` | The established agent on its TPM-quoted Confidential VM is admitted; the same agent from its Mac, whose Secure Enclave key is only **asserted** non-exportable, is refused, and the report says which. The fresh key has no bound device. |
+| [`request-bound-session`](src/examples/request-bound-session.ts) | A presentation inside an RFC 9421 signed request, bound to the request key; then a window | The first request opens the window, a later request is admitted on its signature alone, the same signed request again is refused (nonce), a copied presentation id and standing handle under another key get a fresh challenge, and a presentation that committed no key is refused (`request_key_unbound`). |
+| [`gate-written-approval`](src/examples/gate-written-approval.ts) | The gate writes the exact payment (amount, currency, recipient, invoice); two people approve it | Both approvals admit and `executeIfApproved` pays once; one approver is not enough; an action the agent altered fails the gate's signature; a genuine receipt never executes a different action. |
+| [`standing-feed-revocation`](src/examples/standing-feed-revocation.ts) | The standing feed ends windows | A key rotation and a device revocation each end the window and refuse a later presentation under the old key or from the revoked device; an adverse event makes the next request present afresh; a stale feed suspends windows while a fresh presentation is still decided. |
+| [`session-content-step-up`](src/examples/session-content-step-up.ts) | The reference session-content rule | A clean session passes; a tainted or unknown one steps up to a gate-written approval, and is admitted with a person's approval of the change. |
+| [`gate-outcome`](src/examples/gate-outcome.ts) | The gate as a witness | After the admitted job the gate signs and posts a favorable and an adverse outcome (a local stub stands in for the relay); a duplicate and an outcome for a presentation it never admitted are refused. |
+| [`graduated-enforcement`](src/examples/graduated-enforcement.ts) | One action class moved monitor → step_up → enforce | Monitor admits the fresh key with `would_have: block` and the earn-record `Link`; step-up asks for a device-bound presentation and an approval; enforce blocks. All three modes are sealed in the admission log. |
+
 ## The illustrative fixtures
 
 [`src/illustrative`](src/illustrative) holds a Provian-shaped issuer and two presenters, all on
@@ -1167,6 +1184,7 @@ never printed raw, nothing read from a presentation that did not verify, and eac
 question blocking on its own. The contrast is pinned: the outcome of every example for both
 presenters, the sensitive site admitting on the disclosed credential alone, and the established
 agent clearing the merge and mission-critical gates once its adverse event is removed.
+Each capability example's outcomes and every case that shows its capability are pinned too.
 
 The hardening suites carry their own RED controls: the RFC 9421 ed25519 test vector, and a named
 refusal for each changed signature input (a tampered path or body, an uncovered query or

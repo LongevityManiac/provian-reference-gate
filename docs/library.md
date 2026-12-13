@@ -196,3 +196,17 @@ under the gate's domain key (Ed25519 over `provian-gate-outcome-v1\n` + canonica
 without `sig`). `outcome` is `completed` or `paid`, or one of `violated_policy`, `exceeded_scope`,
 `harmful_output`, `security_incident`; `occurred_at` is in unix seconds.
 `postGateOutcome(relayUrl, record)` posts it to `/v1/gates/outcomes`.
+
+## The capability examples
+
+`capabilityExamplePolicies()` returns the seven capability examples and `allExamplePolicies()` the
+five worked examples with them. A policy can write the action a step-up asks a person to approve
+(`stepUpAction(view, reasons) → { text, fields }`; the gate adds `policy` and `scope`) and name who
+approves (`stepUpApprovers: { required: 1 | 2, from }`); `gateWrittenApproval(payment)` uses both.
+
+`npm run contrast` runs every example on both fixture presenters. A capability example's entry in
+`docs/illustrative-contrast.json` also carries `capability` (what it shows), `policy.action_class`,
+`policy.require_device_binding` (when set) and `cases`: `{ id, label, outcome, reason, decision?, detail? }`,
+where `outcome` is `allow` or `block` (a decision), `admit`, `challenge` or `refuse` (an HTTP
+request), `executed` or `not_executed` (an approved action), `accepted` or `rejected` (an outcome
+post), or `sealed` (a gate-signed artifact: a challenge requirement, an action, mode changes).
