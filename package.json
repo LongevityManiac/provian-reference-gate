@@ -19,7 +19,7 @@
     "walkthrough": "node dist/walkthrough.js",
     "contrast": "node dist/contrast.js",
     "reverify-admission": "node dist/reverify-admission.js",
-    "test": "npm run build && node --test dist/test/gate.test.js dist/test/report.test.js dist/test/admission.test.js dist/test/http-signature.test.js"
+    "test": "npm run build && node --test dist/test/gate.test.js dist/test/report.test.js dist/test/admission.test.js dist/test/http-signature.test.js dist/test/gate-action.test.js"
   },
   "dependencies": {
     "@provian/agent-sdk": "^1.10.0",
