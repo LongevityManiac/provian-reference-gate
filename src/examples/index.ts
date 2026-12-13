@@ -6,6 +6,13 @@
  * recommendation — Provian defines no policy. Replace them with your own.
  */
 import type { GatePolicy } from '../types.js';
+import { deviceBoundAccess } from './device-bound-access.js';
+import { requestBoundSession } from './request-bound-session.js';
+import { gateWrittenApproval, ILLUSTRATIVE_PAYMENT, ILLUSTRATIVE_TREASURER_WALLET, type PaymentRelease } from './gate-written-approval.js';
+import { standingFeedRevocation } from './standing-feed-revocation.js';
+import { sessionContentCheck } from './session-content-step-up.js';
+import { gateOutcome } from './gate-outcome.js';
+import { graduatedEnforcement } from './graduated-enforcement.js';
 import { counterpartyOnboarding } from './counterparty-onboarding.js';
 import { paymentRail } from './payment-rail.js';
 import { repositoryMerge } from './repository-merge.js';
@@ -17,6 +24,30 @@ export {
   missionCriticalAction, ILLUSTRATIVE_ATTESTATION, type AttestationFacts,
   sensitiveSite, credentialRequest, credentialObjection, ILLUSTRATIVE_CREDENTIAL, type NamedCredential,
 };
+
+export {
+  deviceBoundAccess, requestBoundSession, gateWrittenApproval, ILLUSTRATIVE_PAYMENT, ILLUSTRATIVE_TREASURER_WALLET, type PaymentRelease,
+  standingFeedRevocation, sessionContentCheck, gateOutcome, graduatedEnforcement,
+};
+
+/** The seven capability examples, each showing one capability, in the order the README presents them. */
+export function capabilityExamplePolicies(): Record<string, GatePolicy> {
+  const approval = gateWrittenApproval();
+  return {
+    [deviceBoundAccess.slug]: deviceBoundAccess,
+    [requestBoundSession.slug]: requestBoundSession,
+    [approval.slug]: approval,
+    [standingFeedRevocation.slug]: standingFeedRevocation,
+    [sessionContentCheck.slug]: sessionContentCheck,
+    [gateOutcome.slug]: gateOutcome,
+    [graduatedEnforcement.slug]: graduatedEnforcement,
+  };
+}
+
+/** The five worked examples and the seven capability examples. */
+export function allExamplePolicies(config: ExampleConfig = {}): Record<string, GatePolicy> {
+  return { ...examplePolicies(config), ...capabilityExamplePolicies() };
+}
 
 export interface ExampleConfig {
   /** The attestation facts the mission-critical example requires of every act (default: the illustrative fleet). */

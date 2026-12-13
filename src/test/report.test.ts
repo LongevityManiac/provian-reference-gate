@@ -13,6 +13,7 @@ import type { Decision, GatePolicy } from '../types.js';
 import { DOMAIN, forgeReputationToken, makeIssuer, type Issuer } from '../illustrative/forge.js';
 import { ILLUSTRATIVE_NOW, establishedPresenter, freshPresenter, illustrativeIssuer, type IllustrativePresenter } from '../illustrative/presenters.js';
 import { runContrast } from '../contrast.js';
+import { EARN_RECORD_LINK } from '../types.js';
 
 const ANCHOR = await startAnchorStub();
 after(async () => { await ANCHOR.close(); });
@@ -115,12 +116,15 @@ test('ONBOARDING RED — each general question blocks on its own', async () => {
   }
 });
 
-test('CONTRAST — five examples, both presenters, every signature valid, every replay refused', async () => {
-  const record = await runContrast();
+const CONTRAST = runContrast();
+
+test('CONTRAST — five worked and seven capability examples, both presenters, every signature valid, every replay refused', async () => {
+  const record = await CONTRAST;
   assert.equal(record.illustrative, true);
-  assert.deepEqual(record.examples.map((e) => e.policy.slug), ['counterparty-onboarding', 'payment-rail', 'repository-merge', 'mission-critical-action', 'sensitive-site']);
+  assert.deepEqual(record.examples.map((e) => e.policy.slug), ['counterparty-onboarding', 'payment-rail', 'repository-merge', 'mission-critical-action', 'sensitive-site',
+    'device-bound-access', 'request-bound-session', 'gate-written-approval', 'standing-feed-revocation', 'session-content-step-up', 'gate-outcome', 'graduated-enforcement']);
   const runs = record.examples.flatMap((e) => e.runs);
-  assert.equal(runs.length, 10, 'evaluated ten runs, not zero');
+  assert.equal(runs.length, 24, 'evaluated twenty-four runs, not zero');
   for (const r of runs) {
     assert.equal(r.signature_check, 'valid');
     assert.equal(r.replay.decision, 'block');
@@ -133,7 +137,19 @@ test('CONTRAST — five examples, both presenters, every signature valid, every 
     'repository-merge': 'fresh:block established:block',
     'mission-critical-action': 'fresh:block established:block',
     'sensitive-site': 'fresh:block established:allow',
+    'device-bound-access': 'fresh:block established:allow',
+    'request-bound-session': 'fresh:block established:allow',
+    'gate-written-approval': 'fresh:block established:block',
+    'standing-feed-revocation': 'fresh:block established:allow',
+    'session-content-step-up': 'fresh:block established:allow',
+    'gate-outcome': 'fresh:block established:allow',
+    'graduated-enforcement': 'fresh:block established:allow',
   });
+  // The five worked examples carry no capability cases; their tokens state no device.
+  for (const e of record.examples.slice(0, 5)) {
+    assert.equal(e.cases, undefined);
+    for (const r of e.runs) assert.equal(r.decision.binding?.device, null);
+  }
   // The established agent is held at the merge and mission-critical gates by its one adverse event, and nothing else.
   for (const slug of ['repository-merge', 'mission-critical-action']) {
     const est = record.examples.find((e) => e.policy.slug === slug)?.runs.find((r) => r.presenter === 'established');
@@ -153,6 +169,44 @@ test('CONTRAST — five examples, both presenters, every signature valid, every 
   assert.ok(history.some((t) => t.startsWith('At least 100% of its work in the last 90 days ran on hardware attested under issuer root')), history.join('\n'));
   assert.ok(history.some((t) => t.includes('attested in region us-central1')), history.join('\n'));
   assert.ok(history.some((t) => t === '100% of its work in the last 90 days is hardware-rooted.'), 'the class share is disclosed, not asked');
+});
+
+test('CONTRAST — each capability example shows its capability, with its RED cases', async () => {
+  const record = await CONTRAST;
+  const cases = Object.fromEntries(record.examples.filter((e) => e.cases).map((e) => [e.policy.slug,
+    Object.fromEntries((e.cases ?? []).map((c) => [c.id, `${c.outcome}${c.reason ? `:${c.reason}` : ''}`]))]));
+  assert.deepEqual(cases, {
+    'device-bound-access': { 'challenge-requires-device': 'sealed', 'asserted-device': 'block:false: device.non_exportability eq 2' },
+    'request-bound-session': { 'first-request': 'admit', 'later-request': 'admit', 'replayed-request': 'refuse:signature_nonce_replayed',
+      'stolen-session-id': 'challenge:session_none', 'presentation-not-bound': 'refuse:request_key_unbound' },
+    'gate-written-approval': { 'gate-wrote-action': 'sealed', approved: 'allow', 'execute-matching': 'executed', 'one-approver': 'not_executed:approvers_insufficient',
+      'agent-altered-action': 'not_executed:gate_action_bad_signature', 'receipt-for-other-action': 'not_executed:receipt_action_mismatch' },
+    'standing-feed-revocation': { 'key-rotated': 'challenge:session_none', 'rotated-handle-presents-again': 'refuse:standing_handle_rotated',
+      'device-revoked': 'challenge:session_none', 'revoked-device-presents-again': 'refuse:device_revoked',
+      'adverse-event': 'challenge:session_rerun_required', 'stale-feed': 'challenge:session_feed_stale', 'stale-feed-fresh-presentation': 'admit' },
+    'session-content-step-up': { tainted: 'block:session_content_tainted', unknown: 'block:session_content_unknown', 'tainted-approved': 'allow' },
+    'gate-outcome': { favorable: 'accepted', adverse: 'accepted', duplicate: 'rejected:outcome_already_recorded', 'not-admitted': 'rejected:presentation_unknown' },
+    'graduated-enforcement': { monitor: 'allow', step_up: 'block:false: accountability.human_beneficiary eq 1', enforce: 'block:false: accountability.human_beneficiary eq 1', 'mode-changes': 'sealed' },
+  });
+  const ex = (slug: string) => record.examples.find((e) => e.policy.slug === slug)!;
+  const c = (slug: string, id: string) => ex(slug).cases!.find((x) => x.id === id)!;
+  // Attested and asserted are said plainly in the report.
+  const identity = (d: Decision) => d.report.sections.find((s) => s.heading === 'Identity')!.lines.map((l) => l.text).join(' ');
+  assert.match(identity(ex('device-bound-access').runs[1]!.decision), /attested by the platform/);
+  assert.match(identity(c('device-bound-access', 'asserted-device').decision!), /only as the device asserts it/);
+  // The window opened on the first request, and the stale feed admitted a fresh presentation without one.
+  assert.equal((c('request-bound-session', 'first-request').detail as { via: string }).via, 'presentation');
+  assert.equal((c('request-bound-session', 'later-request').detail as { via: string }).via, 'window');
+  assert.equal((c('standing-feed-revocation', 'stale-feed-fresh-presentation').detail as { window_not_opened: string }).window_not_opened, 'session_feed_stale');
+  // The gate wrote the payment; two approvers were required; the matching receipt executed it once.
+  const action = (c('gate-written-approval', 'gate-wrote-action').detail as { action: { approvers: { required: number }; fields: Record<string, unknown> } }).action;
+  assert.equal(action.approvers.required, 2);
+  assert.deepEqual([action.fields.amount, action.fields.currency, action.fields.invoice], ['1250.00', 'USDC', 'INV-2026-0412']);
+  // Monitor admitted with the invitation and the would-have decision; every mode sealed in order.
+  const monitor = c('graduated-enforcement', 'monitor').decision!;
+  assert.deepEqual([monitor.decision, monitor.would_have, monitor.link], ['allow', 'block', EARN_RECORD_LINK]);
+  const modes = (c('graduated-enforcement', 'mode-changes').detail as { mode_changes: Array<{ from: string | null; to: string }> }).mode_changes;
+  assert.deepEqual(modes.map((m) => [m.from, m.to]), [[null, 'monitor'], ['monitor', 'step_up'], ['step_up', 'enforce']]);
 });
 
 test('CONTRAST RED — without its adverse event the established agent clears the merge and mission-critical gates', async () => {

@@ -1,5 +1,7 @@
 /**
- * THE ILLUSTRATIVE CONTRAST — the same gate, five policies, two presenters.
+ * THE ILLUSTRATIVE CONTRAST — the same gate, five worked examples and seven capability examples,
+ * two presenters. Each capability example also records the cases that show its capability
+ * (src/capability-contrast.ts).
  *
  *   npm run contrast                       print every report
  *   npm run contrast -- --json <file>      also write the record (docs/illustrative-contrast.json)
@@ -27,6 +29,8 @@ import { DOMAIN, forgeReputationToken } from './illustrative/forge.js';
 import { startAnchorStub } from './illustrative/anchor-stub.js';
 import { ILLUSTRATIVE_NOW, establishedPresenter, freshPresenter, illustrativeIssuer, type IllustrativePresenter } from './illustrative/presenters.js';
 import type { Decision, GateKey, GatePolicy } from './types.js';
+import { runCapabilityExamples, type ContrastCase } from './capability-contrast.js';
+export type { ContrastCase } from './capability-contrast.js';
 
 /** The live reputation-tier burn floor, in PVT (what a real presentation at this tier costs). */
 export const REPUTATION_FLOOR_PVT = 15;
@@ -56,8 +60,16 @@ export interface ContrastRecord {
   readonly issuer: { readonly kid: string; readonly x: string; readonly note: string };
   readonly presenters: ReadonlyArray<{ readonly id: string; readonly label: string; readonly summary: string; readonly address: string; readonly wallet_id: string }>;
   readonly examples: ReadonlyArray<{
-    readonly policy: { readonly slug: string; readonly name: string; readonly action: string; readonly predicates: readonly string[]; readonly disclosures?: readonly string[] };
+    readonly policy: {
+      readonly slug: string; readonly name: string; readonly action: string; readonly predicates: readonly string[]; readonly disclosures?: readonly string[];
+      /** Capability examples: the action class modes are set for, and whether the challenge requires a bound device. */
+      readonly action_class?: string; readonly require_device_binding?: boolean;
+    };
     readonly runs: readonly ContrastRun[];
+    /** Capability examples only: the one capability the example shows. */
+    readonly capability?: string;
+    /** Capability examples only: the cases that show it. */
+    readonly cases?: readonly ContrastCase[];
   }>;
 }
 
@@ -107,6 +119,16 @@ export async function runContrast(): Promise<ContrastRecord> {
         runs,
       });
     }
+    const admissions = createFileAdmissionLog(path.resolve(process.env.GATE_DATA_DIR ?? './data', 'admissions'));
+    for (const ex of await runCapabilityExamples({ issuer, key, floor: REPUTATION_FLOOR_PVT, presenters, log: admissions })) {
+      examples.push({
+        policy: {
+          slug: ex.policy.slug, name: ex.policy.name, action: ex.policy.action, predicates: ex.policy.predicates.map(describePredicate),
+          action_class: ex.policy.actionClass ?? ex.policy.slug, ...(ex.policy.requireDeviceBinding ? { require_device_binding: true } : {}),
+        },
+        capability: ex.capability, runs: ex.runs, cases: ex.cases,
+      });
+    }
     return assemble(issuer, presenters, examples, key);
   } finally {
     await anchor.close();
@@ -132,12 +154,16 @@ async function main(): Promise<void> {
   const out: string[] = [];
   out.push('ILLUSTRATIVE — presentations signed by the reference’s test issuer, presenters are fixtures; the verifier and the gate are the live ones.');
   for (const ex of record.examples) {
-    out.push('', '='.repeat(96), `${ex.policy.name} — ${ex.policy.action}`, `asks: ${ex.policy.predicates.join(' · ')}`);
+    out.push('', '='.repeat(96), `${ex.policy.name} — ${ex.policy.action}`, ...(ex.capability ? [`shows: ${ex.capability}`] : []), `asks: ${ex.policy.predicates.join(' · ')}`);
     if (ex.policy.disclosures) out.push(`names: ${ex.policy.disclosures.join(' · ')}`);
     for (const run of ex.runs) {
       const who = record.presenters.find((p) => p.id === run.presenter);
       out.push('', `── ${who?.label ?? run.presenter} (${who?.address ?? ''})`, `signature check: ${run.signature_check}`, '', formatReport(run.decision.report));
       out.push('', `replay: ${run.replay.report.decision} — ${run.replay.report.reason}`);
+    }
+    for (const c of ex.cases ?? []) {
+      out.push('', `── case: ${c.label}`, `   ${c.outcome.toUpperCase()}${c.reason ? ` — ${c.reason}` : ''}`);
+      if (c.decision) out.push(...formatReport(c.decision.report).split('\n').map((l) => `   ${l}`));
     }
   }
   console.log(out.join('\n'));

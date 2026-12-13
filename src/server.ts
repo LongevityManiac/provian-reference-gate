@@ -25,7 +25,7 @@ import { REQUESTER_WELL_KNOWN_PATH, createFileSeenStore } from '@provian/agent-s
 import { Gate } from './gate.js';
 import { createFileAdmissionLog, AdmissionLogError } from './admission.js';
 import path from 'node:path';
-import { examplePolicies } from './examples/index.js';
+import { allExamplePolicies } from './examples/index.js';
 import { fileSeenStore, hardenPolicy, loadOrCreateKey, readEnv } from './config.js';
 import type { GatePolicy } from './types.js';
 import { SessionRegistry } from './sessions.js';
@@ -81,7 +81,7 @@ export async function main(): Promise<void> {
     ...(env.rpcUrl !== undefined ? { rpcUrl: env.rpcUrl } : {}),
   });
   const policies: Record<string, GatePolicy> = Object.fromEntries(
-    Object.entries(examplePolicies(env.examples)).map(([slug, p]) => [slug, hardenPolicy(p, h)]));
+    Object.entries(allExamplePolicies(env.examples)).map(([slug, p]) => [slug, hardenPolicy(p, h)]));
   for (const slug of Object.keys(h.payments)) if (!policies[slug]) throw new Error(`GATE_PAYMENT_REQUIREMENTS_JSON names unknown policy ${slug}`);
   const verifyPayment = h.facilitatorUrl ? x402FacilitatorVerifier(h.facilitatorUrl) : undefined;
   const payments: Record<string, PaymentConfig> = Object.fromEntries(Object.entries(h.payments).map(([slug, p]) => [slug, {

@@ -1,7 +1,7 @@
 /** Offline only. Pass the gate's independently retained public JWK, never its private key file. */
 import { readFileSync } from 'node:fs';
 import { reverifyAdmission, type AdmissionEntry, type ModeChangeEntry } from './admission.js';
-import { examplePolicies } from './examples/index.js';
+import { allExamplePolicies } from './examples/index.js';
 import type { GateKey } from './types.js';
 
 async function main(): Promise<void> {
@@ -15,7 +15,7 @@ async function main(): Promise<void> {
     return;
   }
   const entry = parsed as AdmissionEntry;
-  const result = await reverifyAdmission(entry, publicKey, examplePolicies()[entry.record.policy.slug]);
+  const result = await reverifyAdmission(entry, publicKey, allExamplePolicies()[entry.record.policy.slug]);
   if (result.verification_matches === false || result.policy_check === 'mismatch') process.exitCode = 2;
   // Compact enough for a terminal; the library returns the complete verified presentation too.
   console.log(JSON.stringify({ ...result, presentation: result.presentation?.valid
