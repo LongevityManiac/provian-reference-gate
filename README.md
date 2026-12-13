@@ -184,7 +184,8 @@ that hostname when a presenter presents against your challenge.
 | `GET /.well-known/provian-requester.json` | The gate's identity |
 | `GET /` | The policies this gate runs, with their predicates |
 | `POST /gates/<policy>/challenge` `{ "presenter"?: "0x…" }` | Issue a signed challenge → `{ challenge }` |
-| `POST /gates/<policy>/decide` `{ "token": "…" }` | Verify once, evaluate, decide → `200` allow / `403` block, body = the decision with its report |
+| `POST /gates/<policy>/decide` `{ "token": "…", "approval"?: { "receipt", "action" } }` | Verify once, evaluate, decide → `200` allow / `403` block, body = the decision with its report |
+| any method `/gates/<policy>/resource` | The request-signed flow: `401` (or `402` for a paid resource) with the signed challenge, then a request-bound presentation, then a bound session window |
 
 `<policy>` is one of `counterparty-onboarding`, `payment-rail`, `repository-merge`, `mission-critical-action`, `sensitive-site`.
 
@@ -219,6 +220,35 @@ if (decision.decision !== 'allow') refuse(decision.report.reasons);
 ```
 
 A policy is `{ slug, name, action, description, predicates, disclosures?, standing(view), disclosed?(view) }`. Write your own.
+It may also name `stepUp?(view)` (objections a gate-written approval can answer, such as
+`sessionContentStepUp`), `actionClass?`, `stepUpScope?`, `requireDeviceBinding?` and
+`requireCleanSession?`.
+
+### Request-bound sessions, approvals, the standing feed and graduated enforcement
+
+- **Request-bound presentations.** A presenter commits an Ed25519 request key when it presents; the
+  token carries the key's JWK thumbprint under Provian's signature. Every request is signed with
+  HTTP Message Signatures (RFC 9421, `tag="web-bot-auth"`, `alg="ed25519"`, covering `@method`,
+  `@authority`, `@path`, `@query`, `content-digest` and `provian-presentation`, at most 60 seconds,
+  single-use nonce). The gate refuses a presentation that committed no key (`request_key_unbound`)
+  or another key (`request_key_mismatch`).
+- **Bound sessions.** An allowed request-bound presentation opens a window keyed by the request
+  key. Later requests carry only a fresh signature. There is no session id to steal.
+- **The standing feed.** The gate polls Provian's signed, hash-chained feed from a CDN (never the
+  relay). A key rotation ends the presenter's windows, a device revocation ends that device's, an
+  adverse event makes the next request present afresh, and a stale or broken feed suspends every
+  window.
+- **Gate-written approvals.** When a person must approve, the gate writes and signs the action; the
+  approver sees the gate's words, never the agent's. The gate executes only when Provian's receipt
+  approves exactly the action it is about to run, with every approver signature checked.
+- **Gates as witnesses.** A gate signs what happened after an admission (`completed`, `paid`, or an
+  adverse outcome) and posts it to the relay.
+- **Graduated enforcement.** Each action class runs in `monitor` (admit, record what enforcement
+  would have done, invite the presenter to earn a record), `step_up` (a policy objection asks for
+  a device-bound presentation and a gate-written approval, and admits a narrower scope) or
+  `enforce` (block). Every mode change is sealed into the admission log.
+
+The full library surface is in [docs/library.md](docs/library.md).
 
 ## Optional operator admission log
 
@@ -1101,6 +1131,15 @@ not records of real actors.**
 | `MISSION_ISSUER_ROOT`, `MISSION_LAUNCH_MEASUREMENT`, `MISSION_REGION` | the illustrative fleet | The attestation facts the mission-critical example requires of every act (all three together): a pinned root's sha256 fingerprint, a `sha256:`/`sha384:` launch measurement, a coarse region |
 | `SENSITIVE_CREDENTIAL_DIGEST`, `SENSITIVE_CREDENTIAL_ISSUER` | the illustrative credential | The credential the sensitive-site example names on its challenge (both together): an output digest and the root its witness must chain to |
 | `BASE_RPC_URL` | the SDK default | The Base RPC a PE-fact presentation's anchor proofs are checked against |
+| `GATE_MODES` | every class enforces | `<action class>=monitor\|step_up\|enforce`, comma-separated; each configured mode is sealed into the admission log at start |
+| `GATE_REQUIRE_DEVICE_BINDING` | none | Policy slugs (or `all`) whose challenges require a device-bound presentation |
+| `GATE_SESSION_CONTENT_STEP_UP` | none | Policy slugs (or `all`) where a tainted or unknown session steps up to a gate-written approval |
+| `GATE_FEED_URL` | unset | The standing feed's CDN base URL (https). Unset: no bound-session windows; every request presents afresh |
+| `GATE_FEED_MAX_STALENESS_SECONDS` | `900` | A feed head older than this suspends every window |
+| `GATE_FEED_POLL_SECONDS` | `60` | How often the feed is polled |
+| `GATE_SESSION_TTL_SECONDS` | `900` | A bound-session window's lifetime |
+| `GATE_PAYMENT_REQUIREMENTS_JSON` | unset | `{ "<policy slug>": { "accepts": [x402 requirements], "resource"?: {…} } }`: those resources answer `402` |
+| `GATE_X402_FACILITATOR_URL` | unset | Required with payment requirements: the x402 facilitator that verifies and settles each payment |
 
 ## Running it in a container
 
@@ -1129,6 +1168,18 @@ never printed raw, nothing read from a presentation that did not verify, and eac
 question blocking on its own. The contrast is pinned: the outcome of every example for both
 presenters, the sensitive site admitting on the disclosed credential alone, and the established
 agent clearing the merge and mission-critical gates once its adverse event is removed.
+
+The hardening suites carry their own RED controls: the RFC 9421 ed25519 test vector, and a named
+refusal for each changed signature input (a tampered path or body, an uncovered query or
+presentation, a window over 60 seconds, an expired or future signature, a replayed nonce, a key
+whose thumbprint is not the keyid); a presentation bound to no key or another key; a stripped
+device-binding requirement; an unbound or malformed device; a monitor-mode admission beside the
+same token blocked under enforcement; a step-up refused without device binding, with another
+presenter's approval, or with the same approval twice; a receipt for a different action, under the
+wrong key or type, with a denied decision, a forged approver signature, or too few distinct
+approvers; a feed with a bad signature, a broken entry or segment chain, a mismatched head, a
+rollback, or a stale head; a rotated handle, a revoked device and an adverse event each ending a
+window; an edited outcome record; and an edited mode-change receipt.
 
 ## Further reading
 

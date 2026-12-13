@@ -63,3 +63,135 @@ It evaluates the built-in default example policy when named by the entry. Custom
 to the operator and can be supplied through the library. Exit 0 authenticates a checked receipt
 (including a real BLOCK); exit 1 rejects an invalid/untrusted receipt or an error; exit 2 reports
 a verification or policy mismatch. See the README's complete example entry and output.
+
+## Request-bound presentations and bound sessions
+
+A presenter commits an Ed25519 request key when it presents. The token's signed payload carries
+`request_key_thumbprint` (the key's RFC 7638 JWK thumbprint). Every request to the gate is signed
+with HTTP Message Signatures (RFC 9421):
+
+```
+Signature-Input: sig1=("@method" "@authority" "@path" "@query" "content-digest" "provian-presentation");created=…;expires=…;nonce="…";keyid="<thumbprint>";alg="ed25519";tag="web-bot-auth"
+Signature: sig1=:<base64 signature>:
+Provian-Presentation: <token>          (first request only)
+Provian-Request-Key: <base64url JSON public JWK>   (first request only; or request_key.jwk in the payload)
+```
+
+`@query` is required when the request has a query, `content-digest` (RFC 9530, sha-256 or sha-512,
+checked against the body) when it has a body, `provian-presentation` and `signature-agent` when
+those headers are sent. `expires - created` is at most 60 seconds and the nonce is single-use.
+
+- `signRequest(request, { privateKey, keyid, created, … })` and
+  `verifyRequestSignature(request, { resolveKey, nonceStore, nowSeconds })` — sign and verify.
+  Every refusal is named (`signature_invalid`, `signature_component_uncovered`,
+  `content_digest_mismatch`, `signature_window_too_long`, `signature_expired`,
+  `signature_nonce_replayed`, `signature_key_thumbprint_mismatch`, …).
+- `generateRequestKey()`, `jwkThumbprint(jwk)`, `contentDigest(body)`, `parseSfDictionary(value)`.
+- `authorizeRequest(gate, policy, request, { nonceStore, payment?, approval? })` runs the whole flow
+  and returns `admit` (with the window and headers to send) or `respond` (send the response as is):
+  - no signature and no window: `401` with `WWW-Authenticate: Provian challenge="<base64url envelope>"`
+    and `Provian-Challenge: <base64url envelope>`; for a paid resource, `402` with the x402
+    `PaymentRequired` body (`x402Version: 2`) whose `extensions["provian-presentation"]` is
+    `{ challenge: <envelope> }`, the same headers, and the body base64-encoded in `PAYMENT-REQUIRED`;
+  - a presentation: the signature is verified with the presented key, `decide` runs with the
+    signing key's thumbprint (`request_key_unbound` / `request_key_mismatch`), and an allow opens a
+    window `{ thumbprint, presentation_id, handle, device_ref, policy, expires_at }`;
+  - a later request: signature only, on a live window.
+- `SessionRegistry({ ttlSeconds?, requireFeed? })` holds the windows (pass it as `sessions` to
+  `Gate.create`). Windows open only while a standing feed is attached and fresh, unless
+  `requireFeed: false`. A presentation with no standing handle opens no window. Windows end by
+  `end(thumbprint)`, `endByHandle(handle)` and `endByDeviceRef(deviceRef)`.
+- Payment, when configured, is checked on every admitted request by `payment.verify`;
+  `x402FacilitatorVerifier(url)` verifies and settles through an x402 facilitator. A paid resource
+  with no verifier is refused (`payment_unverifiable`).
+
+## Device binding and session content
+
+The presentation payload may state `device` (`{ bound: true, scheme, non_exportability, device_ref,
+continuity_days, witnessed_share_bps, bound_via }` or `{ bound: false }`) and `session_content`
+(`clean` | `tainted` | `unknown`; no statement reads `unknown`). `readPresentationExtensions(payload)`
+reads them defensively; a field present in the wrong shape is refused
+(`presentation_extension_malformed: <field>`).
+
+A policy with `requireDeviceBinding: true` issues challenges carrying `require: { device_binding: true }`,
+and `decide` refuses a presentation whose `device.bound` is not `true` (`device_binding_required`).
+`requireCleanSession: true` does the same for `require: { session_content: 'clean' }`
+(`session_content_not_clean`). The gate's signature commits `require` with one extra signing-string
+line, `require=<sha256 hex of canonical JSON of require>`, present only when the envelope carries
+`require`; envelopes without it sign exactly as before. `issueGateChallenge`, `parseGateChallenge`
+and `verifyGateChallenge` handle both.
+
+`sessionContentStepUp` is the reference session-content rule for a policy's `stepUp`: `clean`
+passes, `tainted` or `unknown` steps up to a gate-written approval.
+
+## Gate-written approvals
+
+`buildGateAction({ gate, key, action_class, text, fields, agent, approvers?, nowSeconds })` writes
+and signs the action:
+
+```
+{ v: 1, kind: 'provian-gate-action', gate, kid, action_class, text, fields, agent: { wallet_id, address },
+  approvers: { required: 1 | 2, from: ['linked_human' | 'wallet:<id>', …] }, nonce, iat, exp, sig }
+action_sha256 = sha256:<hex>(canonicalJson({ gate, action_class, text, fields, agent, approvers, nonce, iat, exp }))
+sig = Ed25519 over "provian-gate-action-v1\n" + canonicalJson(the envelope without sig)
+```
+
+Each approver signs (EIP-191) `provian-gate-approval-v1\n<gate>\n<action_sha256>\n<request_id>\n<decision>`.
+`verifyApprovalReceipt(receipt, action, { jwks, gate, nowSeconds })` checks the action is the gate's
+own and live, the receipt's Provian JWS (`typ: provian-approval-receipt+jwt`), that the receipt's
+`action_sha256` equals the one recomputed from the action the gate is about to execute, every
+approver signature, at least `required` distinct approvers and every decision `approved`.
+`executeIfApproved(receipt, action, run, { …, onceStore })` runs `run` only on a match, at most once
+per action.
+
+## Graduated enforcement
+
+`Gate.create({ modes: { '<action class>': 'monitor' | 'step_up' | 'enforce' } })`; unlisted classes
+enforce. A policy's action class is its `actionClass`, else its slug. `gate.setMode(class, mode,
+reason?)` changes it. Every configured mode and every change is sealed into the admission log as a
+`provian-gate-mode-change.v1` record before it takes effect; a log failure throws
+`AdmissionLogError` and the mode is unchanged. `reverifyAdmission` checks a mode-change entry's
+seal and returns what it records.
+
+Every decision carries `mode`, `would_have` and `scope`:
+
+- **monitor** admits, records what enforcement would have done in `would_have`, and sets `link` to
+  `<https://provian.ai/gates>; rel="provian-earn-record"` (send it as a `Link` header).
+- **step_up** answers a policy objection with `step_up: { device_binding, gate_approval, scope,
+  reasons, action }`. Re-presenting device-bound, with `decide(policy, token, { approval: { receipt,
+  action } })`, admits the class's `stepUpScope`.
+- **enforce** blocks on a policy objection. Objections from the policy's `stepUp` rule still step up.
+
+A presentation that is not bound to the request, misses a challenge requirement, or carries a
+handle or device the standing feed has ended is never stepped over. Receipts retain the mode, the
+request-key thumbprint, the feed refusals and any approval, so `reverifyAdmission` repeats the
+decision offline.
+
+## The standing feed
+
+`new StandingFeedSubscriber({ baseUrl, jwks, registry, cursorStore, maxStalenessSeconds })` polls
+`<base>/feed/v1/head.json` and `<base>/feed/v1/segments/<seq_start>.json` (each a Provian compact
+JWS, `typ: provian-standing-feed+jwt`), verifies every signature, the entry chain
+(`prev = sha256:<hex>(canonicalJson(previous entry))`) and the segment chain
+(`prev_segment_sha256`), and applies new events to the registry from its persisted cursor
+(`createFileFeedCursorStore(path)`):
+
+| Event | Effect |
+|---|---|
+| `key_rotated` | windows with that handle end; a fresh presentation with it is refused (`standing_handle_rotated`) |
+| `device_revoked` | windows with that `device_ref` end; a fresh presentation from it is refused (`device_revoked`) |
+| `adverse_event`, `adverse_outcome` | the next request on that handle's windows must present afresh, so the policy runs again on the current record |
+
+A bad signature, a broken chain, a mismatched head or a rollback marks the feed broken and suspends
+every window at once. A head older than `maxStalenessSeconds`, or no readable head once the last one
+ages out, suspends windows until a fresh head verifies; fresh presentations still work.
+`poll()` runs once; `start(intervalSeconds)` keeps polling.
+
+## Outcome records
+
+`signGateOutcome({ gate, key, presentation_id, outcome, occurred_at, detail_sha256? })` signs
+`{ v: 1, kind: 'provian-gate-outcome', gate, kid, presentation_id, outcome, occurred_at, detail_sha256?, sig }`
+under the gate's domain key (Ed25519 over `provian-gate-outcome-v1\n` + canonical JSON of the record
+without `sig`). `outcome` is `completed` or `paid`, or one of `violated_policy`, `exceeded_scope`,
+`harmful_output`, `security_incident`; `occurred_at` is in unix seconds.
+`postGateOutcome(relayUrl, record)` posts it to `/v1/gates/outcomes`.
