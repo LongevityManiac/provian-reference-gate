@@ -3,8 +3,8 @@
  * signed documents a gate reads outside a presentation: approval receipts and the standing feed.
  *
  * Every document type has its own `typ`; a JWS of one type is refused as another (`jws_wrong_typ`),
- * so a presentation can never be read as a feed head or a receipt. `iss`, when the payload carries
- * it, must be Provian's issuer. Every refusal is named; anything unexpected is refused.
+ * so a presentation can never be read as a feed head or a receipt. `iss` must be Provian's issuer
+ * when the payload carries it, and must be present when the caller requires it (the standing feed). Every refusal is named; anything unexpected is refused.
  */
 import { createPublicKey, sign, verify, type KeyObject } from 'node:crypto';
 import type { PresentationJwk } from '@provian/agent-sdk';
@@ -21,7 +21,7 @@ export type JwsVerdict =
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 
-export function verifyProvianJws(jws: string, keys: readonly PresentationJwk[], expectedTyp: string): JwsVerdict {
+export function verifyProvianJws(jws: string, keys: readonly PresentationJwk[], expectedTyp: string, o: { requireIssuer?: boolean } = {}): JwsVerdict {
   if (typeof jws !== 'string') return { ok: false, reason: 'jws_malformed' };
   const parts = jws.trim().split('.');
   if (parts.length !== 3) return { ok: false, reason: 'jws_malformed' };
@@ -46,7 +46,7 @@ export function verifyProvianJws(jws: string, keys: readonly PresentationJwk[], 
   let payload: unknown;
   try { payload = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')); } catch { return { ok: false, reason: 'jws_malformed' }; }
   if (!isRecord(payload)) return { ok: false, reason: 'jws_malformed' };
-  if (payload.iss !== undefined && payload.iss !== PROVIAN_ISSUER) return { ok: false, reason: 'jws_issuer_mismatch' };
+  if ((o.requireIssuer || payload.iss !== undefined) && payload.iss !== PROVIAN_ISSUER) return { ok: false, reason: 'jws_issuer_mismatch' };
   return { ok: true, payload, kid };
 }
 

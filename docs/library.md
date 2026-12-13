@@ -171,10 +171,12 @@ decision offline.
 ## The standing feed
 
 `new StandingFeedSubscriber({ baseUrl, jwks, registry, cursorStore, maxStalenessSeconds })` polls
-`<base>/feed/v1/head.json` and `<base>/feed/v1/segments/<seq_start>.json` (each a Provian compact
-JWS, `typ: provian-standing-feed+jwt`), verifies every signature, the entry chain
-(`prev = sha256:<hex>(canonicalJson(previous entry))`) and the segment chain
-(`prev_segment_sha256`), and applies new events to the registry from its persisted cursor
+`<base>/feed/v1/head.json` and `<base>/feed/v1/segments/<first seq, zero-padded to 12 digits>.json`
+(each body the raw compact Provian JWS, `typ: provian-standing-feed+jwt`, payload `iss` required to be
+`https://provian.ai`), verifies every signature, the entry chain (`prev = sha256:<hex>(canonicalJson(previous entry))`,
+the first entry ever chaining from `sha256:` and 64 zeros) and the segment chain (`prev_segment_sha256`,
+over each segment's signed payload). Until the feed has an event, segment 1 is published empty and the
+first segment with events replaces it. It applies new events to the registry from its persisted cursor
 (`createFileFeedCursorStore(path)`):
 
 | Event | Effect |

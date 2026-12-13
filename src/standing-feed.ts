@@ -12,10 +12,15 @@
  *
  * Files (each a Provian compact JWS, typ `provian-standing-feed+jwt`, verified with Provian's keys):
  *
- *   <base>/feed/v1/head.json                 { v, latest_seq, latest_segment, segment_sha256, generated_at, next_by }
- *   <base>/feed/v1/segments/<seq_start>.json { v, segment, entries: [{ seq, at, handle, kind, device_ref?, prev }], prev_segment_sha256 }
+ *   <base>/feed/v1/head.json                   { iss, v, latest_seq, latest_segment, segment_sha256, generated_at, next_by }
+ *   <base>/feed/v1/segments/<first seq, 12 digits>.json
+ *                                              { iss, v, segment, entries: [{ seq, at, handle, kind, device_ref?, prev }], prev_segment_sha256 }
  *
- * Entries chain: `prev = sha256:<hex>(canonicalJson(previous entry))`, across segment boundaries.
+ * Every file body is the raw compact JWS; every payload carries `iss: 'https://provian.ai'` (a
+ * missing or different issuer is refused). Until the feed has an event, segment 1 is published empty;
+ * the first segment with events replaces it — segment 1 is the only file besides the head that changes.
+ * Entries chain: `prev = sha256:<hex>(canonicalJson(previous entry))`, across segment boundaries;
+ * the first entry ever has `prev = sha256:` followed by 64 zeros.
  * Segments chain: `prev_segment_sha256 = sha256:<hex>(canonicalJson(previous segment))`. The head
  * names the latest segment's hash. The subscriber verifies every signature and every link from its
  * persisted cursor forward; a break, a rollback or a bad signature marks the feed BROKEN (windows
@@ -34,7 +39,9 @@ import type { SessionRegistry } from './sessions.js';
 
 export const STANDING_FEED_TYP = 'provian-standing-feed+jwt';
 export const FEED_HEAD_PATH = 'feed/v1/head.json';
-export const feedSegmentPath = (seqStart: number): string => `feed/v1/segments/${seqStart}.json`;
+export const feedSegmentPath = (seqStart: number): string => `feed/v1/segments/${String(seqStart).padStart(12, '0')}.json`;
+/** The `prev` of the first entry the feed ever carries. */
+export const FEED_GENESIS_PREV = `sha256:${'0'.repeat(64)}`;
 const MAX_FEED_FILE_BYTES = 4 * 1024 * 1024;
 const FEED_FETCH_TIMEOUT_MS = 10_000;
 const FUTURE_SKEW_SECONDS = 60;
@@ -182,14 +189,9 @@ export class StandingFeedSubscriber {
     if (!res.ok) throw new Error(`feed_unreachable:${rel}:${res.status}`);
     const text = (await res.text()).trim();
     if (text.length > MAX_FEED_FILE_BYTES) throw new FeedIntegrityError('feed_file_too_large');
-    let jws = text;
-    if (text.startsWith('{') || text.startsWith('"')) {
-      try {
-        const parsed = JSON.parse(text) as unknown;
-        jws = typeof parsed === 'string' ? parsed : isRecord(parsed) && typeof parsed.jws === 'string' ? parsed.jws : '';
-      } catch { throw new FeedIntegrityError('feed_file_malformed'); }
-    }
-    const v = verifyProvianJws(jws, this.o.jwks(), STANDING_FEED_TYP);
+    // The body is the raw compact JWS, nothing else.
+    if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(text)) throw new FeedIntegrityError('feed_file_malformed');
+    const v = verifyProvianJws(text, this.o.jwks(), STANDING_FEED_TYP, { requireIssuer: true });
     if (!v.ok) throw new FeedIntegrityError(`feed_${v.reason}`);
     return v.payload;
   }
@@ -226,6 +228,7 @@ export class StandingFeedSubscriber {
         let lastSeq = head.latest_seq;
         for (const [i, e] of seg.entries.entries()) {
           if (e.seq !== seg.segment + i) throw new FeedIntegrityError('feed_seq_gap');
+          if (e.seq === 1 && e.prev !== FEED_GENESIS_PREV) throw new FeedIntegrityError('feed_genesis_prev_invalid');
           if (lastHash !== null && e.prev !== lastHash) throw new FeedIntegrityError('feed_entry_chain_broken');
           lastHash = sha256Tagged(e);
           lastSeq = e.seq;
@@ -254,6 +257,7 @@ export class StandingFeedSubscriber {
             continue;
           }
           if (e.seq !== lastSeq + 1) throw new FeedIntegrityError('feed_seq_gap');
+          if (e.seq === 1 && e.prev !== FEED_GENESIS_PREV) throw new FeedIntegrityError('feed_genesis_prev_invalid');
           if (lastHash !== null && e.prev !== lastHash) throw new FeedIntegrityError('feed_entry_chain_broken');
           lastHash = sha256Tagged(e);
           lastSeq = e.seq;

@@ -5,10 +5,15 @@
  */
 import { sha256Tagged } from '../canonical.js';
 import { signCompactJws } from '../provian-jws.js';
-import { FEED_HEAD_PATH, STANDING_FEED_TYP, feedSegmentPath, type FeedEntry, type FeedSegment } from '../standing-feed.js';
+import { FEED_GENESIS_PREV, FEED_HEAD_PATH, STANDING_FEED_TYP, feedSegmentPath, type FeedEntry, type FeedSegment } from '../standing-feed.js';
 import type { Issuer } from './forge.js';
 
-export const FEED_GENESIS_PREV = `sha256:${'0'.repeat(64)}`;
+export { FEED_GENESIS_PREV };
+
+/** A segment's payload exactly as signed (its hash is over this). */
+export function signedSegment(s: FeedSegment): Record<string, unknown> {
+  return { iss: 'https://provian.ai', ...s };
+}
 
 export class FeedFixture {
   readonly segments: FeedSegment[] = [];
@@ -26,7 +31,7 @@ export class FeedFixture {
   /** Append events; `newSegment` starts a fresh segment first. Republishes the head. */
   append(events: ReadonlyArray<{ kind: string; handle: string; device_ref?: string }>, o: { newSegment?: boolean; at?: number } = {}): void {
     if (o.newSegment || this.segments.length === 0) {
-      const prev = this.segments.length > 0 ? sha256Tagged(this.segments[this.segments.length - 1]) : null;
+      const prev = this.segments.length > 0 ? sha256Tagged(signedSegment(this.segments[this.segments.length - 1] as FeedSegment)) : null;
       this.segments.push({ v: 1, segment: this.seq + 1, entries: [], prev_segment_sha256: prev });
     }
     const seg = this.segments[this.segments.length - 1] as FeedSegment;
@@ -42,7 +47,7 @@ export class FeedFixture {
   }
 
   sign(payload: Record<string, unknown>): string {
-    return signCompactJws(payload, this.issuer.privateKey, this.issuer.kid, STANDING_FEED_TYP);
+    return signCompactJws({ iss: 'https://provian.ai', ...payload }, this.issuer.privateKey, this.issuer.kid, STANDING_FEED_TYP);
   }
 
   /** Re-sign every file from the current state (head generated now). */
@@ -52,7 +57,7 @@ export class FeedFixture {
     for (const s of this.segments) this.files.set(feedSegmentPath(s.segment), this.sign({ ...s }));
     const latest = this.segments[this.segments.length - 1] as FeedSegment;
     this.files.set(FEED_HEAD_PATH, this.sign({
-      v: 1, latest_seq: this.seq, latest_segment: latest.segment, segment_sha256: sha256Tagged(latest),
+      v: 1, latest_seq: this.seq, latest_segment: latest.segment, segment_sha256: sha256Tagged(signedSegment(latest)),
       generated_at: new Date(this.generatedAt * 1000).toISOString(), next_by: new Date((this.generatedAt + 300) * 1000).toISOString(),
     }));
   }

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { SessionRegistry } from '../sessions.js';
 import { StandingFeedSubscriber, createFileFeedCursorStore, createMemoryFeedCursorStore, FEED_HEAD_PATH, feedSegmentPath } from '../standing-feed.js';
-import { FeedFixture } from '../illustrative/feed-fixture.js';
+import { FeedFixture, FEED_GENESIS_PREV, signedSegment } from '../illustrative/feed-fixture.js';
 import { makeIssuer } from '../illustrative/forge.js';
 import { generateRequestKey } from '../http-signature.js';
 import { sha256Tagged } from '../canonical.js';
@@ -108,6 +108,12 @@ test('RED — integrity failures break the feed and suspend every window at once
     ['feed_jws_wrong_typ', (s) => {
       s.feed.files.set(FEED_HEAD_PATH, signCompactJws({ v: 1 }, s.issuer.privateKey, s.issuer.kid, 'provian-presentation+jwt'));
     }],
+    ['feed_jws_issuer_mismatch', (s) => {
+      // A head without `iss`, correctly signed and typed.
+      s.feed.files.set(FEED_HEAD_PATH, signCompactJws({ v: 1, latest_seq: 3, latest_segment: 3, segment_sha256: sha256Tagged(signedSegment(s.feed.segments[1]!)), generated_at: new Date(NOW * 1000).toISOString() }, s.issuer.privateKey, s.issuer.kid, 'provian-standing-feed+jwt'));
+    }],
+    ['feed_jws_issuer_mismatch', (s) => { s.feed.files.set(FEED_HEAD_PATH, s.feed.sign({ iss: 'https://evil.example', v: 1 })); }],
+    ['feed_file_malformed', (s) => { s.feed.files.set(FEED_HEAD_PATH, JSON.stringify({ jws: s.feed.files.get(FEED_HEAD_PATH) })); }],
   ];
   for (const [reason, tamper] of cases) {
     const s = setup();
@@ -123,11 +129,39 @@ test('RED — integrity failures break the feed and suspend every window at once
   }
 });
 
+test('segment files are named by their first seq, zero-padded to 12 digits; empty segment 1 is replaced in place', async () => {
+  assert.equal(feedSegmentPath(1), 'feed/v1/segments/000000000001.json');
+  assert.equal(feedSegmentPath(1234), 'feed/v1/segments/000000001234.json');
+  const s = setup();
+  // The feed has never had an event: an empty segment 1 is valid.
+  assert.deepEqual(s.feed.segments.map((x) => x.entries.length), [0]);
+  assert.equal((await s.sub.poll()).status, 'fresh');
+  // The first segment with events replaces segment 1.
+  s.feed.append([{ kind: 'key_rotated', handle: H(1) }]);
+  const r = await s.sub.poll();
+  assert.equal(r.status, 'fresh');
+  assert.equal(r.applied, 1);
+  assert.equal(s.feed.segments[0]!.entries[0]!.prev, FEED_GENESIS_PREV);
+});
+
+test('RED — the first-ever entry must chain from the all-zero genesis', async () => {
+  for (const bootstrap of [true, false]) {
+    const s = setup();
+    if (!bootstrap) assert.equal((await s.sub.poll()).status, 'fresh');
+    s.feed.append([{ kind: 'adverse_event', handle: H(1) }]);
+    const seg = s.feed.segments[0]!;
+    const forged = { ...seg, entries: seg.entries.map((e) => ({ ...e, prev: sha256Tagged({ not: 'genesis' }) })) };
+    s.feed.segments[0] = forged;
+    s.feed.publish();
+    assert.deepEqual(await s.sub.poll(), { status: 'broken', reason: 'feed_genesis_prev_invalid', applied: 0 }, `bootstrap=${bootstrap}`);
+  }
+});
+
 test('RED — a rollback (head behind the cursor) is refused', async () => {
   const s = setup();
   s.feed.append([{ kind: 'adverse_event', handle: H(1) }, { kind: 'adverse_event', handle: H(2) }]);
   assert.equal((await s.sub.poll()).status, 'fresh');
-  s.feed.files.set(FEED_HEAD_PATH, s.feed.sign({ v: 1, latest_seq: 1, latest_segment: 1, segment_sha256: sha256Tagged(s.feed.segments[0]), generated_at: new Date(NOW * 1000).toISOString() }));
+  s.feed.files.set(FEED_HEAD_PATH, s.feed.sign({ v: 1, latest_seq: 1, latest_segment: 1, segment_sha256: sha256Tagged(signedSegment(s.feed.segments[0]!)), generated_at: new Date(NOW * 1000).toISOString() }));
   assert.deepEqual(await s.sub.poll(), { status: 'broken', reason: 'feed_rollback', applied: 0 });
 });
 
