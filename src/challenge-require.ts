@@ -1,30 +1,30 @@
 /**
  * CHALLENGE REQUIREMENTS — what a gate requires of the presentation, stated in the signed challenge.
  *
- *   require: { device_binding?: true, session_content?: 'clean' }
+ *   require: { device_binding: true }
  *
  * The presenter's surface reads it before burning, and refuses to burn when it cannot meet it (no
  * device statement source); the relay refuses before consuming the burn. The requirement is
  * committed by the gate's signature through one more signing-string line, present ONLY when the
  * envelope carries `require`:
  *
- *   require=<sha256 hex of canonicalJson(require)>
+ *   require=<names>      the keys whose value is true, sorted, comma-joined (today: device_binding)
  *
- * appended after the existing lines, so every envelope without `require` signs byte-identical bytes
- * and verifies under any existing verifier.
+ * appended after the `disclosures=` line, present only when at least one requirement is true, so every
+ * envelope without one signs byte-identical bytes and verifies under any existing verifier.
+ * `device_binding` is the only key; any other key or a value other than `true` is malformed.
  */
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import {
   challengeSigningString, checkSignedStructure, issuePresentationChallenge, parseChallengeEnvelope, verifyChallengeEnvelope,
   type ChallengeEnvelope, type ChallengeVerdict, type EnvelopeRequester,
 } from '@provian/agent-sdk';
-import { canonicalJson, isRecord, sha256Hex } from './canonical.js';
+import { isRecord } from './canonical.js';
 import type { GateKey, Predicate } from './types.js';
 import type { CanonicalDisclosureRequest } from '@provian/agent-sdk';
 
 export interface ChallengeRequire {
-  readonly device_binding?: true;
-  readonly session_content?: 'clean';
+  readonly device_binding: true;
 }
 
 /** A challenge envelope that may carry `require`. */
@@ -35,14 +35,13 @@ export function parseChallengeRequire(v: unknown): ChallengeRequire | null | 'ma
   if (v === undefined) return null;
   if (!isRecord(v)) return 'malformed';
   const keys = Object.keys(v);
-  if (keys.length === 0 || keys.some((k) => k !== 'device_binding' && k !== 'session_content')) return 'malformed';
-  if (v.device_binding !== undefined && v.device_binding !== true) return 'malformed';
-  if (v.session_content !== undefined && v.session_content !== 'clean') return 'malformed';
-  return { ...(v.device_binding === true ? { device_binding: true as const } : {}), ...(v.session_content === 'clean' ? { session_content: 'clean' as const } : {}) };
+  if (keys.length === 0 || keys.some((k) => k !== 'device_binding') || v.device_binding !== true) return 'malformed';
+  return { device_binding: true };
 }
 
 export function requireLine(req: ChallengeRequire): string {
-  return `require=${sha256Hex(canonicalJson(req))}`;
+  const names = Object.entries(req).filter(([, value]) => value === true).map(([k]) => k).sort();
+  return `require=${names.join(',')}`;
 }
 
 function signingString(env: GateChallengeEnvelope & { requester: EnvelopeRequester; issuedAt: number; expiresAt: number }): string {
@@ -68,7 +67,7 @@ export function issueGateChallenge(params: {
     nowSeconds: params.nowSeconds,
     ...(params.presenter ? { presenter: params.presenter } : {}),
   });
-  if (!params.require || Object.keys(params.require).length === 0) return base;
+  if (!params.require || params.require.device_binding !== true) return base;
   const { sig: _drop, ...unsigned } = base;
   const env = { ...unsigned, require: params.require } as GateChallengeEnvelope & { requester: EnvelopeRequester; issuedAt: number; expiresAt: number };
   const sig = sign(null, Buffer.from(signingString(env), 'utf8'), createPrivateKey(params.key.privateKeyPem)).toString('base64url');

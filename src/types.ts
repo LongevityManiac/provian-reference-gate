@@ -114,8 +114,6 @@ export interface GatePolicy {
   readonly stepUpScope?: string;
   /** Require a device-bound presentation: the challenge says so, and an unbound one is refused. */
   readonly requireDeviceBinding?: boolean;
-  /** Require a session the device's observer saw read only witnessed input: stated in the challenge, refused otherwise. */
-  readonly requireCleanSession?: boolean;
 }
 
 /** What admits a request a policy objected to, under step-up. */

@@ -266,10 +266,7 @@ export class Gate {
   issueChallenge(policy: GatePolicy, opts: { presenter?: string } = {}): GateChallengeEnvelope {
     this.prune();
     const presenter = opts.presenter?.trim().toLowerCase();
-    const require: ChallengeRequire = {
-      ...(policy.requireDeviceBinding ? { device_binding: true as const } : {}),
-      ...(policy.requireCleanSession ? { session_content: 'clean' as const } : {}),
-    };
+    const require: ChallengeRequire | null = policy.requireDeviceBinding ? { device_binding: true } : null;
     const envelope = issueGateChallenge({
       key: this.key, domain: this.domain,
       predicates: policy.predicates as Predicate[],
@@ -277,7 +274,7 @@ export class Gate {
       ttlSeconds: this.challengeTtl,
       nowSeconds: this.now(),
       ...(presenter ? { presenter } : {}),
-      ...(Object.keys(require).length > 0 ? { require } : {}),
+      ...(require ? { require } : {}),
     });
     // A nonce of our own making can never collide with one we already hold; refuse rather than overwrite.
     if (this.issued.has(envelope.challenge)) throw new Error('challenge nonce collision');

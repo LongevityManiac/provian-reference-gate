@@ -316,7 +316,6 @@ const NAMED_REASONS: Readonly<Record<string, string>> = {
   request_key_unbound: 'Refused: the presentation commits no request key, so it cannot be bound to this request',
   request_key_mismatch: 'Refused: the presentation commits a different key than the one that signed this request',
   device_binding_required: 'Refused: this gate requires a presentation bound to a registered device, and this one is not',
-  session_content_not_clean: 'Refused: this gate requires a session that read only witnessed input',
   session_content_tainted: 'The session read input no one witnessed, so a person must approve the action',
   session_content_unknown: 'Nothing says what the session read, so a person must approve the action',
   standing_handle_rotated: 'Refused: the presenter’s key has rotated since this presentation was issued',

@@ -8,12 +8,13 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { verifyChallengeEnvelope } from '@provian/agent-sdk';
+import { challengeSigningString, verifyChallengeEnvelope } from '@provian/agent-sdk';
 import { Gate, generateGateKey } from '../gate.js';
 import { createFileAdmissionLog, reverifyAdmission, AdmissionLogError, type AdmissionEntry, type ModeChangeEntry } from '../admission.js';
 import { counterpartyOnboarding } from '../examples/index.js';
 import { sessionContentStepUp } from '../policy.js';
-import { verifyGateChallenge } from '../challenge-require.js';
+import { parseChallengeRequire, parseGateChallenge, verifyGateChallenge } from '../challenge-require.js';
+import { createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { forgeApprovalReceipt } from '../illustrative/approval-fixture.js';
 import { DOMAIN, forgeReputationToken, makeIssuer, makePresenter, type Presenter } from '../illustrative/forge.js';
 import { establishedPresenter, ILLUSTRATIVE_NOW as NOW } from '../illustrative/presenters.js';
@@ -50,10 +51,21 @@ test('device binding required: the challenge says so under the gate signature; a
   const c = s.gate.issueChallenge(policy);
   assert.deepEqual(c.require, { device_binding: true });
   assert.equal((await verifyGateChallenge(c, { domain: DOMAIN, publicJwk: s.key.publicJwk }, NOW)).status, 'verified');
-  // The requirement is committed: an envelope with it stripped no longer verifies anywhere.
-  const { require: _r, ...stripped } = c;
-  assert.equal((await verifyGateChallenge(stripped, { domain: DOMAIN, publicJwk: s.key.publicJwk }, NOW)).status, 'invalid');
-  assert.equal((await verifyChallengeEnvelope(stripped, { fetchRequesterKeys: async () => [s.key.publicJwk], nowSeconds: NOW })).status, 'invalid');
+  // The signature covers exactly the SDK signing string plus `require=device_binding` (the relay's line).
+  const { sig, require: _r, ...stripped } = c;
+  const line = `${challengeSigningString({ audience: c.audience, challenge: c.challenge, issuedAt: c.issuedAt as number, expiresAt: c.expiresAt as number,
+    requester: c.requester!, ...(c.predicates ? { predicates: c.predicates } : {}) })}\nrequire=device_binding`;
+  assert.equal(cryptoVerify(null, Buffer.from(line), createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: s.key.publicJwk.x }, format: 'jwk' }), Buffer.from(sig as string, 'base64url')), true);
+  // RED: the requirement stripped — the envelope no longer verifies anywhere.
+  const strippedSigned = { ...stripped, sig: sig as string };
+  assert.equal((await verifyGateChallenge(strippedSigned, { domain: DOMAIN, publicJwk: s.key.publicJwk }, NOW)).status, 'invalid');
+  assert.equal((await verifyChallengeEnvelope(strippedSigned, { fetchRequesterKeys: async () => [s.key.publicJwk], nowSeconds: NOW })).status, 'invalid');
+  // RED: any other key, or a value other than true, is malformed.
+  for (const bad of [{ device_binding: true, session_content: 'clean' }, { device_binding: false }, { session_content: 'clean' }, {}]) {
+    assert.equal(parseChallengeRequire(bad), 'malformed', JSON.stringify(bad));
+    assert.equal(parseGateChallenge({ ...c, require: bad }), null);
+    assert.equal((await verifyGateChallenge({ ...c, require: bad } as typeof c, { domain: DOMAIN, publicJwk: s.key.publicJwk }, NOW)).status, 'invalid');
+  }
   // An envelope without `require` still signs exactly as before.
   const plain = s.gate.issueChallenge(counterpartyOnboarding);
   assert.equal(plain.require, undefined);
@@ -147,11 +159,6 @@ test('session content: clean passes; tainted or unknown steps up to a gate-writt
     assert.deepEqual(d.step_up?.reasons, [reason]);
     assert.ok(d.step_up?.action);
   }
-  // A clean session required outright (stated in the challenge) is not steppable.
-  const strict: GatePolicy = { ...counterpartyOnboarding, slug: 'clean-only', requireCleanSession: true };
-  assert.deepEqual(s.gate.issueChallenge(strict).require, { session_content: 'clean' });
-  const tainted = await s.gate.decide(strict, s.token(strict, { device: BOUND, session_content: 'tainted' }));
-  assert.ok(tainted.reasons.includes('session_content_not_clean'));
 });
 
 test('every mode change is sealed in the admission log; receipts re-verify, step-ups included', async () => {

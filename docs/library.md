@@ -115,10 +115,11 @@ reads them defensively; a field present in the wrong shape is refused
 
 A policy with `requireDeviceBinding: true` issues challenges carrying `require: { device_binding: true }`,
 and `decide` refuses a presentation whose `device.bound` is not `true` (`device_binding_required`).
-`requireCleanSession: true` does the same for `require: { session_content: 'clean' }`
-(`session_content_not_clean`). The gate's signature commits `require` with one extra signing-string
-line, `require=<sha256 hex of canonical JSON of require>`, present only when the envelope carries
-`require`; envelopes without it sign exactly as before. `issueGateChallenge`, `parseGateChallenge`
+`device_binding` is the only requirement key; any other key, or a value other than `true`, makes the
+envelope malformed. The gate's signature commits it with one extra signing-string line after the
+`disclosures=` line, `require=<names>` (the keys whose value is true, sorted, comma-joined; today
+`require=device_binding`), present only when at least one requirement is true; envelopes without it
+sign exactly as before. `issueGateChallenge`, `parseGateChallenge`
 and `verifyGateChallenge` handle both.
 
 `sessionContentStepUp` is the reference session-content rule for a policy's `stepUp`: `clean`

@@ -221,8 +221,7 @@ if (decision.decision !== 'allow') refuse(decision.report.reasons);
 
 A policy is `{ slug, name, action, description, predicates, disclosures?, standing(view), disclosed?(view) }`. Write your own.
 It may also name `stepUp?(view)` (objections a gate-written approval can answer, such as
-`sessionContentStepUp`), `actionClass?`, `stepUpScope?`, `requireDeviceBinding?` and
-`requireCleanSession?`.
+`sessionContentStepUp`), `actionClass?`, `stepUpScope?` and `requireDeviceBinding?`.
 
 ### Request-bound sessions, approvals, the standing feed and graduated enforcement
 

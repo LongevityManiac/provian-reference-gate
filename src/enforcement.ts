@@ -70,7 +70,6 @@ export function evaluatePolicy(policy: GatePolicy, view: VerifiedView, ctx: Eval
     else if (committed !== ctx.requestKeyThumbprint) binding.push('request_key_mismatch');
   }
   if (policy.requireDeviceBinding && ext?.device?.bound !== true) binding.push('device_binding_required');
-  if (policy.requireCleanSession && ext?.sessionContent !== 'clean') binding.push('session_content_not_clean');
   binding.push(...ctx.gateStateReasons);
 
   const objections = [...evaluatePredicates(policy.predicates, view.predicates), ...policy.standing(view), ...(policy.disclosed?.(view) ?? [])];
