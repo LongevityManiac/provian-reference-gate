@@ -1,0 +1,162 @@
+/**
+ * The standing feed: verified, chained, persisted, applied — and every integrity failure suspends
+ * the windows it protects. Each RED control tampers with exactly one file.
+ */
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { SessionRegistry } from '../sessions.js';
+import { StandingFeedSubscriber, createFileFeedCursorStore, createMemoryFeedCursorStore, FEED_HEAD_PATH, feedSegmentPath } from '../standing-feed.js';
+import { FeedFixture } from '../illustrative/feed-fixture.js';
+import { makeIssuer } from '../illustrative/forge.js';
+import { generateRequestKey } from '../http-signature.js';
+import { sha256Tagged } from '../canonical.js';
+import { signCompactJws } from '../provian-jws.js';
+
+const NOW = 1_800_000_000;
+const dirs: string[] = [];
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const H = (n: number): string => `handle_${String(n).padStart(12, '0')}`;
+const D = (n: number): string => `device_${String(n).padStart(12, '0')}`;
+
+function windowFor(reg: SessionRegistry, handle: string, device: string | null, policy = 'p'): string {
+  const k = generateRequestKey();
+  reg.open({ thumbprint: k.thumbprint, jwk: k.publicJwk, presentation_id: `pres_${handle}_${policy}`, handle, device_ref: device, policy }, NOW);
+  return k.thumbprint;
+}
+
+function setup(o: { now?: () => number; staleness?: number; issuer?: ReturnType<typeof makeIssuer> } = {}) {
+  const issuer = makeIssuer();
+  const feed = new FeedFixture(issuer, NOW);
+  const registry = new SessionRegistry();
+  const cursorStore = createMemoryFeedCursorStore();
+  const sub = new StandingFeedSubscriber({
+    baseUrl: feed.baseUrl, jwks: () => (o.issuer ?? issuer).jwks, registry, cursorStore, maxStalenessSeconds: o.staleness ?? 600,
+    fetchFn: feed.fetch(), nowSeconds: o.now ?? (() => NOW),
+  });
+  return { issuer, feed, registry, cursorStore, sub };
+}
+
+test('windows stay suspended until a head verifies; then rotation, revocation and adverse events apply', async () => {
+  const s = setup();
+  assert.equal(s.registry.windowsBlockedBy(), 'session_feed_stale');
+  assert.equal((await s.sub.poll()).status, 'fresh');
+  assert.equal(s.registry.windowsBlockedBy(), null);
+
+  const rotated = windowFor(s.registry, H(1), D(1));
+  const revoked = windowFor(s.registry, H(2), D(2));
+  const adverse = windowFor(s.registry, H(3), D(3));
+  const untouched = windowFor(s.registry, H(4), D(4));
+  s.feed.append([{ kind: 'key_rotated', handle: H(1) }, { kind: 'device_revoked', handle: H(2), device_ref: D(2) }]);
+  s.feed.append([{ kind: 'adverse_outcome', handle: H(3) }], { newSegment: true });
+  const r = await s.sub.poll();
+  assert.equal(r.status, 'fresh', JSON.stringify(r));
+  assert.equal(r.applied, 3);
+  assert.deepEqual(s.registry.find(rotated, 'p', NOW), { ok: false, reason: 'session_none' });
+  assert.deepEqual(s.registry.find(revoked, 'p', NOW), { ok: false, reason: 'session_none' });
+  assert.deepEqual(s.registry.find(adverse, 'p', NOW), { ok: false, reason: 'session_rerun_required' });
+  assert.equal(s.registry.find(untouched, 'p', NOW).ok, true);
+  // A fresh presentation carrying the rotated handle or revoked device is refused by name.
+  assert.deepEqual(s.registry.refusalsFor(H(1), null, NOW), ['standing_handle_rotated']);
+  assert.deepEqual(s.registry.refusalsFor(H(9), D(2), NOW), ['device_revoked']);
+  assert.deepEqual(s.registry.refusalsFor(H(4), D(4), NOW), []);
+  // Nothing new: nothing applied again.
+  assert.equal((await s.sub.poll()).applied, 0);
+});
+
+test('the cursor persists: a restarted subscriber applies only what is new', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'feed-cursor-')); dirs.push(dir);
+  const file = path.join(dir, 'cursor.json');
+  const issuer = makeIssuer();
+  const feed = new FeedFixture(issuer, NOW);
+  feed.append([{ kind: 'adverse_event', handle: H(1) }]);
+  const make = () => {
+    const registry = new SessionRegistry();
+    return { registry, sub: new StandingFeedSubscriber({ baseUrl: feed.baseUrl, jwks: () => issuer.jwks, registry, cursorStore: createFileFeedCursorStore(file), maxStalenessSeconds: 600, fetchFn: feed.fetch(), nowSeconds: () => NOW }) };
+  };
+  const a = make();
+  assert.equal((await a.sub.poll()).applied, 1);
+  feed.append([{ kind: 'key_rotated', handle: H(2) }], { newSegment: true });
+  feed.append([{ kind: 'key_rotated', handle: H(3) }]);
+  const b = make();
+  const r = await b.sub.poll();
+  assert.equal(r.status, 'fresh');
+  assert.equal(r.applied, 2);
+  assert.deepEqual(b.registry.refusalsFor(H(1), null, NOW), []);
+  assert.deepEqual(b.registry.refusalsFor(H(2), null, NOW), ['standing_handle_rotated']);
+});
+
+test('RED — integrity failures break the feed and suspend every window at once', async () => {
+  const cases: Array<[string, (s: ReturnType<typeof setup>) => void]> = [
+    ['feed_jws_bad_signature', (s) => { const f = s.feed.files.get(FEED_HEAD_PATH)!; s.feed.files.set(FEED_HEAD_PATH, f.slice(0, -3) + (f.endsWith('AAA') ? 'BBB' : 'AAA')); }],
+    ['feed_jws_unknown_kid', (s) => { s.feed.files.set(FEED_HEAD_PATH, new FeedFixture(makeIssuer('someone-else'), NOW).files.get(FEED_HEAD_PATH)!); }],
+    ['feed_entry_chain_broken', (s) => {
+      // An entry rewritten and the segment re-signed: the signature holds, the chain does not.
+      const seg = s.feed.segments[0]!;
+      const entries = seg.entries.map((e, i) => (i === 1 ? { ...e, prev: sha256Tagged({ forged: true }) } : e));
+      s.feed.files.set(feedSegmentPath(seg.segment), s.feed.sign({ ...seg, entries }));
+    }],
+    ['feed_segment_chain_broken', (s) => {
+      const seg = s.feed.segments[1]!;
+      s.feed.files.set(feedSegmentPath(seg.segment), s.feed.sign({ ...seg, prev_segment_sha256: sha256Tagged({ other: 1 }) }));
+    }],
+    ['feed_head_segment_mismatch', (s) => {
+      s.feed.files.set(FEED_HEAD_PATH, s.feed.sign({ v: 1, latest_seq: 3, latest_segment: 3, segment_sha256: sha256Tagged({ not: 'it' }), generated_at: new Date(NOW * 1000).toISOString() }));
+    }],
+    ['feed_jws_wrong_typ', (s) => {
+      s.feed.files.set(FEED_HEAD_PATH, signCompactJws({ v: 1 }, s.issuer.privateKey, s.issuer.kid, 'provian-presentation+jwt'));
+    }],
+  ];
+  for (const [reason, tamper] of cases) {
+    const s = setup();
+    assert.equal((await s.sub.poll()).status, 'fresh');
+    const w = windowFor(s.registry, H(7), null);
+    s.feed.append([{ kind: 'adverse_event', handle: H(1) }, { kind: 'adverse_event', handle: H(2) }]);
+    s.feed.append([{ kind: 'adverse_event', handle: H(3) }], { newSegment: true });
+    tamper(s);
+    const r = await s.sub.poll();
+    assert.equal(r.status, 'broken', `${reason}: ${JSON.stringify(r)}`);
+    assert.equal((r as { reason: string }).reason, reason);
+    assert.deepEqual(s.registry.find(w, 'p', NOW), { ok: false, reason: 'session_feed_broken' }, reason);
+  }
+});
+
+test('RED — a rollback (head behind the cursor) is refused', async () => {
+  const s = setup();
+  s.feed.append([{ kind: 'adverse_event', handle: H(1) }, { kind: 'adverse_event', handle: H(2) }]);
+  assert.equal((await s.sub.poll()).status, 'fresh');
+  s.feed.files.set(FEED_HEAD_PATH, s.feed.sign({ v: 1, latest_seq: 1, latest_segment: 1, segment_sha256: sha256Tagged(s.feed.segments[0]), generated_at: new Date(NOW * 1000).toISOString() }));
+  assert.deepEqual(await s.sub.poll(), { status: 'broken', reason: 'feed_rollback', applied: 0 });
+});
+
+test('staleness: an old head suspends windows; an unreachable CDN suspends them once the last head ages out', async () => {
+  let now = NOW;
+  const s = setup({ now: () => now, staleness: 600 });
+  assert.equal((await s.sub.poll()).status, 'fresh');
+  const w = windowFor(s.registry, H(1), null);
+  // The CDN goes away: still fresh while the last verified head is young enough.
+  s.feed.files.delete(FEED_HEAD_PATH);
+  now = NOW + 300;
+  assert.equal((await s.sub.poll()).status, 'stale');
+  assert.equal(s.registry.find(w, 'p', now).ok, true);
+  // RED: past the staleness bound, windows are suspended (fresh presentations only).
+  now = NOW + 601;
+  await s.sub.poll();
+  assert.deepEqual(s.registry.find(w, 'p', now), { ok: false, reason: 'session_feed_stale' });
+  // The CDN serves a head again, but an old one: still stale.
+  s.feed.publish(NOW);
+  assert.deepEqual(await s.sub.poll(), { status: 'stale', reason: 'feed_head_stale', applied: 0 });
+  // A fresh head restores the windows.
+  s.feed.publish(now);
+  assert.equal((await s.sub.poll()).status, 'fresh');
+  assert.equal(s.registry.find(w, 'p', now).ok, true);
+});
+
+test('the base URL must be https (http only on localhost)', () => {
+  const registry = new SessionRegistry();
+  const o = { jwks: () => [], registry, cursorStore: createMemoryFeedCursorStore(), maxStalenessSeconds: 60 };
+  assert.throws(() => new StandingFeedSubscriber({ ...o, baseUrl: 'http://cdn.example.net' }), /https/);
+  assert.doesNotThrow(() => new StandingFeedSubscriber({ ...o, baseUrl: 'http://127.0.0.1:9999' }));
+});

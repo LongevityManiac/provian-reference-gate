@@ -1,0 +1,313 @@
+/**
+ * THE STANDING FEED — how a gate learns, without calling Provian, that a window it holds should end.
+ *
+ * Provian publishes a signed, hash-chained feed of standing events to a CDN. A gate polls it; it
+ * never polls the relay. Each event names an opaque handle that only someone holding a
+ * presentation from that presenter can match:
+ *
+ *   key_rotated       the presenter's key rotated          → end windows with that handle
+ *   device_revoked    a device was revoked                  → end windows with that device_ref
+ *   adverse_event     something adverse was recorded        → re-run the policy: the next request on
+ *   adverse_outcome   a gate reported an adverse outcome      that handle's windows presents afresh
+ *
+ * Files (each a Provian compact JWS, typ `provian-standing-feed+jwt`, verified with Provian's keys):
+ *
+ *   <base>/feed/v1/head.json                 { v, latest_seq, latest_segment, segment_sha256, generated_at, next_by }
+ *   <base>/feed/v1/segments/<seq_start>.json { v, segment, entries: [{ seq, at, handle, kind, device_ref?, prev }], prev_segment_sha256 }
+ *
+ * Entries chain: `prev = sha256:<hex>(canonicalJson(previous entry))`, across segment boundaries.
+ * Segments chain: `prev_segment_sha256 = sha256:<hex>(canonicalJson(previous segment))`. The head
+ * names the latest segment's hash. The subscriber verifies every signature and every link from its
+ * persisted cursor forward; a break, a rollback or a bad signature marks the feed BROKEN (windows
+ * suspended at once). A head older than `maxStalenessSeconds`, or no verified head at all, marks it
+ * STALE (windows suspended: fresh presentations only) until a fresh head verifies.
+ *
+ * A fresh subscriber (no cursor) starts at the head's latest segment, verifies it against the head,
+ * and applies its entries.
+ */
+import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import type { PresentationJwk } from '@provian/agent-sdk';
+import { isRecord, sha256Tagged, SHA256_TAGGED_RE } from './canonical.js';
+import { verifyProvianJws } from './provian-jws.js';
+import type { SessionRegistry } from './sessions.js';
+
+export const STANDING_FEED_TYP = 'provian-standing-feed+jwt';
+export const FEED_HEAD_PATH = 'feed/v1/head.json';
+export const feedSegmentPath = (seqStart: number): string => `feed/v1/segments/${seqStart}.json`;
+const MAX_FEED_FILE_BYTES = 4 * 1024 * 1024;
+const FEED_FETCH_TIMEOUT_MS = 10_000;
+const FUTURE_SKEW_SECONDS = 60;
+
+export interface FeedEntry {
+  readonly seq: number;
+  readonly at: string | number;
+  readonly handle: string;
+  readonly kind: string;
+  readonly device_ref?: string;
+  readonly prev: string;
+}
+export interface FeedSegment {
+  readonly v: 1;
+  readonly segment: number;
+  readonly entries: readonly FeedEntry[];
+  readonly prev_segment_sha256: string | null;
+}
+export interface FeedHead {
+  readonly v: 1;
+  readonly latest_seq: number;
+  readonly latest_segment: number;
+  readonly segment_sha256: string;
+  readonly generated_at: string | number;
+  readonly next_by?: string | number;
+}
+
+/** Where the subscriber is: the last applied entry and the segment it sits in. */
+export interface FeedCursor {
+  readonly seq: number;
+  readonly segment: number;
+  /** Hash of the last applied entry (null when the feed had no entries yet). */
+  readonly entry_hash: string | null;
+  /** The `prev_segment_sha256` of the cursor's segment (re-checked on every refetch). */
+  readonly segment_prev: string | null;
+}
+
+export interface FeedCursorStore {
+  load(): FeedCursor | null;
+  save(cursor: FeedCursor): void;
+}
+
+export function createMemoryFeedCursorStore(initial: FeedCursor | null = null): FeedCursorStore {
+  let c = initial;
+  return { load: () => c, save: (n) => { c = n; } };
+}
+
+/** The cursor as one JSON file, written atomically (temp file + rename). A corrupt file throws. */
+export function createFileFeedCursorStore(file: string): FeedCursorStore {
+  return {
+    load() {
+      if (!existsSync(file)) return null;
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+      if (!isCursor(parsed)) throw new Error('standing feed cursor file is corrupt');
+      return parsed;
+    },
+    save(cursor) {
+      mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(cursor), { mode: 0o600 });
+      renameSync(tmp, file);
+    },
+  };
+}
+
+function isCursor(v: unknown): v is FeedCursor {
+  return isRecord(v) && Number.isInteger(v.seq) && (v.seq as number) >= 0 && Number.isInteger(v.segment) && (v.segment as number) >= 0 &&
+    (v.entry_hash === null || (typeof v.entry_hash === 'string' && SHA256_TAGGED_RE.test(v.entry_hash))) &&
+    (v.segment_prev === null || (typeof v.segment_prev === 'string' && SHA256_TAGGED_RE.test(v.segment_prev)));
+}
+
+/** Unix seconds from an ISO-8601 string or an integer of seconds; null otherwise. */
+export function feedTimeSeconds(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isInteger(v) && v > 0 ? v : null;
+  if (typeof v === 'string') { const ms = Date.parse(v); return Number.isFinite(ms) ? Math.floor(ms / 1000) : null; }
+  return null;
+}
+
+function parseHead(p: Record<string, unknown>): FeedHead | null {
+  if (p.v !== 1 || !Number.isInteger(p.latest_seq) || (p.latest_seq as number) < 0 || !Number.isInteger(p.latest_segment) || (p.latest_segment as number) < 0) return null;
+  if (typeof p.segment_sha256 !== 'string' || !SHA256_TAGGED_RE.test(p.segment_sha256)) return null;
+  if (feedTimeSeconds(p.generated_at) === null) return null;
+  return p as unknown as FeedHead;
+}
+
+function parseSegment(p: Record<string, unknown>): FeedSegment | null {
+  if (p.v !== 1 || !Number.isInteger(p.segment) || (p.segment as number) < 0 || !Array.isArray(p.entries)) return null;
+  if (p.prev_segment_sha256 !== null && (typeof p.prev_segment_sha256 !== 'string' || !SHA256_TAGGED_RE.test(p.prev_segment_sha256))) return null;
+  for (const e of p.entries as unknown[]) {
+    if (!isRecord(e) || !Number.isInteger(e.seq) || typeof e.handle !== 'string' || e.handle.length === 0 || typeof e.kind !== 'string' ||
+      (e.device_ref !== undefined && typeof e.device_ref !== 'string') || typeof e.prev !== 'string' || !SHA256_TAGGED_RE.test(e.prev) ||
+      (typeof e.at !== 'string' && typeof e.at !== 'number')) return null;
+  }
+  return p as unknown as FeedSegment;
+}
+
+export type FeedPollResult =
+  | { readonly status: 'fresh'; readonly applied: number; readonly cursor: FeedCursor }
+  | { readonly status: 'stale'; readonly reason: string; readonly applied: number }
+  | { readonly status: 'broken'; readonly reason: string; readonly applied: number };
+
+class FeedIntegrityError extends Error {}
+
+export interface StandingFeedOptions {
+  /** The CDN base URL the feed is served under (https; http only for localhost). */
+  readonly baseUrl: string;
+  /** Provian's published keys (the same JWKS presentations verify against). */
+  readonly jwks: () => readonly PresentationJwk[];
+  readonly registry: SessionRegistry;
+  readonly cursorStore: FeedCursorStore;
+  /** A head older than this suspends windows. */
+  readonly maxStalenessSeconds: number;
+  readonly fetchFn?: typeof fetch;
+  readonly nowSeconds?: () => number;
+  /** Bound on segments fetched in one poll (default 256). */
+  readonly maxSegmentsPerPoll?: number;
+}
+
+export class StandingFeedSubscriber {
+  private readonly base: string;
+  private readonly fetchFn: typeof fetch;
+  private readonly now: () => number;
+  private readonly maxSegments: number;
+  private lastHeadAt: number | null = null;
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(private readonly o: StandingFeedOptions) {
+    const u = new URL(o.baseUrl);
+    const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) throw new Error('standing feed baseUrl must be https');
+    if (!Number.isInteger(o.maxStalenessSeconds) || o.maxStalenessSeconds <= 0) throw new Error('maxStalenessSeconds must be a positive integer');
+    this.base = o.baseUrl.replace(/\/+$/, '');
+    this.fetchFn = o.fetchFn ?? fetch;
+    this.now = o.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
+    this.maxSegments = o.maxSegmentsPerPoll ?? 256;
+    // Until a head verifies, windows are suspended.
+    o.registry.setFeedHealth({ state: 'stale', reason: 'feed_not_yet_read' });
+  }
+
+  private async fetchJws(rel: string): Promise<Record<string, unknown>> {
+    let res: Response;
+    try {
+      res = await this.fetchFn(`${this.base}/${rel}`, { headers: { accept: 'application/jose, application/json, text/plain' }, signal: AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS), redirect: 'error' });
+    } catch { throw new Error(`feed_unreachable:${rel}`); }
+    if (!res.ok) throw new Error(`feed_unreachable:${rel}:${res.status}`);
+    const text = (await res.text()).trim();
+    if (text.length > MAX_FEED_FILE_BYTES) throw new FeedIntegrityError('feed_file_too_large');
+    let jws = text;
+    if (text.startsWith('{') || text.startsWith('"')) {
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        jws = typeof parsed === 'string' ? parsed : isRecord(parsed) && typeof parsed.jws === 'string' ? parsed.jws : '';
+      } catch { throw new FeedIntegrityError('feed_file_malformed'); }
+    }
+    const v = verifyProvianJws(jws, this.o.jwks(), STANDING_FEED_TYP);
+    if (!v.ok) throw new FeedIntegrityError(`feed_${v.reason}`);
+    return v.payload;
+  }
+
+  /** Health after a failure to read: stale only once the last verified head is too old. */
+  private healthWithoutFreshHead(reason: string): FeedPollResult & { status: 'stale' } {
+    const now = this.now();
+    if (this.lastHeadAt !== null && now - this.lastHeadAt <= this.o.maxStalenessSeconds) {
+      this.o.registry.setFeedHealth({ state: 'fresh', head_generated_at: this.lastHeadAt });
+    } else {
+      this.o.registry.setFeedHealth({ state: 'stale', reason });
+    }
+    return { status: 'stale', reason, applied: 0 };
+  }
+
+  /** One poll: read the head, verify and apply everything new, persist the cursor. */
+  async poll(): Promise<FeedPollResult> {
+    let applied = 0;
+    try {
+      const head = parseHead(await this.fetchJws(FEED_HEAD_PATH));
+      if (!head) throw new FeedIntegrityError('feed_head_malformed');
+      const now = this.now();
+      const generatedAt = feedTimeSeconds(head.generated_at) as number;
+      if (generatedAt > now + FUTURE_SKEW_SECONDS) throw new FeedIntegrityError('feed_head_from_future');
+
+      let cursor = this.o.cursorStore.load();
+      if (cursor && head.latest_seq < cursor.seq) throw new FeedIntegrityError('feed_rollback');
+
+      if (!cursor) {
+        // Bootstrap: the latest segment, checked against the head.
+        const seg = await this.segment(head.latest_segment);
+        if (sha256Tagged(seg) !== head.segment_sha256) throw new FeedIntegrityError('feed_head_segment_mismatch');
+        let lastHash: string | null = null;
+        let lastSeq = head.latest_seq;
+        for (const [i, e] of seg.entries.entries()) {
+          if (e.seq !== seg.segment + i) throw new FeedIntegrityError('feed_seq_gap');
+          if (lastHash !== null && e.prev !== lastHash) throw new FeedIntegrityError('feed_entry_chain_broken');
+          lastHash = sha256Tagged(e);
+          lastSeq = e.seq;
+        }
+        if (seg.entries.length > 0 && lastSeq !== head.latest_seq) throw new FeedIntegrityError('feed_head_seq_mismatch');
+        for (const e of seg.entries) { this.o.registry.apply(e, now); applied++; }
+        cursor = { seq: lastSeq, segment: seg.segment, entry_hash: lastHash, segment_prev: seg.prev_segment_sha256 };
+        this.o.cursorStore.save(cursor);
+      }
+
+      let segNo = cursor.segment;
+      let expectPrev = cursor.segment_prev;
+      for (let n = 0; cursor.seq < head.latest_seq; n++) {
+        if (n >= this.maxSegments) return this.healthWithoutFreshHead('feed_too_far_behind');
+        const seg = await this.segment(segNo);
+        if (seg.prev_segment_sha256 !== expectPrev) throw new FeedIntegrityError('feed_segment_chain_broken');
+        if (seg.entries.length > 0 && seg.entries[0]!.seq !== seg.segment) throw new FeedIntegrityError('feed_seq_gap');
+        let lastHash: string | null = cursor.entry_hash;
+        let lastSeq: number = cursor.seq;
+        const fresh: FeedEntry[] = [];
+        for (const [i, e] of seg.entries.entries()) {
+          if (e.seq !== seg.segment + i) throw new FeedIntegrityError('feed_seq_gap');
+          if (e.seq < cursor.seq) continue;
+          if (e.seq === cursor.seq) {
+            if (cursor.entry_hash !== null && sha256Tagged(e) !== cursor.entry_hash) throw new FeedIntegrityError('feed_history_rewritten');
+            continue;
+          }
+          if (e.seq !== lastSeq + 1) throw new FeedIntegrityError('feed_seq_gap');
+          if (lastHash !== null && e.prev !== lastHash) throw new FeedIntegrityError('feed_entry_chain_broken');
+          lastHash = sha256Tagged(e);
+          lastSeq = e.seq;
+          fresh.push(e);
+        }
+        const segLast = seg.entries.length > 0 ? seg.entries[seg.entries.length - 1]!.seq : seg.segment - 1;
+        if (segLast === head.latest_seq && (seg.segment !== head.latest_segment || sha256Tagged(seg) !== head.segment_sha256)) {
+          throw new FeedIntegrityError('feed_head_segment_mismatch');
+        }
+        for (const e of fresh) { this.o.registry.apply(e, now); applied++; }
+        cursor = { seq: lastSeq, segment: seg.segment, entry_hash: lastHash, segment_prev: seg.prev_segment_sha256 };
+        if (lastSeq < head.latest_seq) {
+          if (segLast !== lastSeq) throw new FeedIntegrityError('feed_seq_gap');
+          // The next segment starts after this one and must name this one's hash.
+          const nextNo = segLast + 1;
+          if (nextNo <= seg.segment) throw new FeedIntegrityError('feed_seq_gap');
+          expectPrev = sha256Tagged(seg);
+          segNo = nextNo;
+          cursor = { ...cursor, segment: nextNo, segment_prev: expectPrev };
+        }
+        this.o.cursorStore.save(cursor);
+      }
+
+      this.lastHeadAt = generatedAt;
+      if (now - generatedAt > this.o.maxStalenessSeconds) {
+        this.o.registry.setFeedHealth({ state: 'stale', reason: 'feed_head_stale' });
+        return { status: 'stale', reason: 'feed_head_stale', applied };
+      }
+      this.o.registry.setFeedHealth({ state: 'fresh', head_generated_at: generatedAt });
+      return { status: 'fresh', applied, cursor };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'feed_error';
+      if (err instanceof FeedIntegrityError) {
+        this.o.registry.setFeedHealth({ state: 'broken', reason });
+        return { status: 'broken', reason, applied };
+      }
+      const r = this.healthWithoutFreshHead(reason);
+      return { ...r, applied };
+    }
+  }
+
+  private async segment(seqStart: number): Promise<FeedSegment> {
+    const seg = parseSegment(await this.fetchJws(feedSegmentPath(seqStart)));
+    if (!seg) throw new FeedIntegrityError('feed_segment_malformed');
+    if (seg.segment !== seqStart) throw new FeedIntegrityError('feed_segment_misnamed');
+    return seg;
+  }
+
+  /** Poll now and every `intervalSeconds` after. Returns a stop function. */
+  start(intervalSeconds: number, onResult?: (r: FeedPollResult) => void): () => void {
+    const tick = (): void => { void this.poll().then((r) => onResult?.(r)); };
+    tick();
+    this.timer = setInterval(tick, intervalSeconds * 1000);
+    this.timer.unref();
+    return () => { if (this.timer) clearInterval(this.timer); this.timer = null; };
+  }
+}
