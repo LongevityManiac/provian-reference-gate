@@ -3,14 +3,18 @@ import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:cryp
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  decodePresentationToken, parseChallengeEnvelope, verifyChallengeEnvelope, verifyPresentationToken,
+  decodePresentationToken, verifyPresentationToken,
   type ChallengeEnvelope, type PresentationJwk, type VerifyPresentationResult,
 } from '@provian/agent-sdk';
-import { evaluatePredicates, adverseStandingOf } from './policy.js';
+import { adverseStandingOf } from './policy.js';
 import { buildReport } from './report.js';
-import type { VerifiedView } from './types.js';
+import type { EnforcementMode, VerifiedView } from './types.js';
 import { offlineAnchorCheck, type AnchorObservation } from './anchor-evidence.js';
 import type { Decision, GateKey, GatePolicy } from './types.js';
+import { canonicalJson } from './canonical.js';
+import { parseGateChallenge, verifyGateChallenge } from './challenge-require.js';
+import { extensionsOf } from './presentation-extensions.js';
+import { approvalVerdictFor, evaluatePolicy, type ApprovalVerdict } from './enforcement.js';
 
 /** All fields are receipt-time snapshots. No HTTP headers, IPs, owner lookup or undisclosed facts. */
 export interface AdmissionRecord {
@@ -30,6 +34,38 @@ export interface AdmissionRecord {
   readonly anchor_observations: readonly AnchorObservation[];
   readonly decision: Decision;
   readonly gate_public_jwk: GateKey['publicJwk'];
+  /** What the decision read beyond the token (absent on receipts from before modes). */
+  readonly context?: DecisionContext;
+}
+
+/** The gate-side inputs to a decision, retained so offline re-verification can repeat it. */
+export interface DecisionContext {
+  readonly mode: EnforcementMode;
+  /** The key that signed the request, for a signed request; null otherwise. */
+  readonly request_key_thumbprint: string | null;
+  /** Refusals from the gate's own standing-feed state at decision time. */
+  readonly gate_state_reasons: readonly string[];
+  /** A gate-written approval the presenter supplied, and whether its single-use claim succeeded. */
+  readonly approval: { readonly receipt: unknown; readonly action: unknown; readonly claim: string } | null;
+}
+
+/** Every enforcement-mode change, sealed into the same log as the decisions it governs. */
+export interface ModeChangeRecord {
+  readonly kind: 'provian-gate-mode-change.v1';
+  readonly id: string;
+  readonly at: string;
+  readonly gate: string;
+  readonly action_class: string;
+  /** null: the mode in force when the gate started (its configured mode). */
+  readonly from: EnforcementMode | null;
+  readonly to: EnforcementMode;
+  readonly reason: string;
+  readonly gate_public_jwk: GateKey['publicJwk'];
+}
+export interface ModeChangeEntry {
+  readonly record: ModeChangeRecord;
+  readonly sha256: string;
+  readonly signature: string;
 }
 export interface AdmissionEntry {
   readonly record: AdmissionRecord;
@@ -43,7 +79,7 @@ export interface AdmissionEntry {
 export interface AdmissionLog {
   rememberChallenge(challenge: ChallengeEnvelope): void;
   findChallenge(nonce: string): ChallengeEnvelope | null;
-  append(entry: AdmissionEntry): Promise<void>;
+  append(entry: AdmissionEntry | ModeChangeEntry): Promise<void>;
 }
 
 export class AdmissionLogError extends Error {
@@ -51,16 +87,7 @@ export class AdmissionLogError extends Error {
 }
 
 /** JSON objects sorted recursively; array order and string bytes are preserved. */
-export function admissionCanonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(admissionCanonicalJson).join(',')}]`;
-  if (typeof value === 'object' && value !== null) {
-    const object = value as Record<string, unknown>;
-    return `{${Object.keys(object).filter((k) => object[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${admissionCanonicalJson(object[k])}`).join(',')}}`;
-  }
-  const encoded = JSON.stringify(value);
-  if (encoded === undefined) throw new Error('not JSON');
-  return encoded;
-}
+export const admissionCanonicalJson: (value: unknown) => string = canonicalJson;
 const digest = (value: unknown): string => createHash('sha256').update(admissionCanonicalJson(value)).digest('hex');
 const signingBytes = (hash: string): Buffer => Buffer.from(`provian-gate-admission:v1:${hash}`, 'utf8');
 
@@ -68,6 +95,20 @@ export function sealAdmission(record: AdmissionRecord, key: GateKey): AdmissionE
   const snapshot = JSON.parse(admissionCanonicalJson(record)) as AdmissionRecord;
   const sha256 = digest(snapshot);
   return { record: snapshot, sha256, signature: sign(null, signingBytes(sha256), key.privateKeyPem).toString('base64url') };
+}
+
+export function sealModeChange(record: ModeChangeRecord, key: GateKey): ModeChangeEntry {
+  const snapshot = JSON.parse(admissionCanonicalJson(record)) as ModeChangeRecord;
+  const sha256 = digest(snapshot);
+  return { record: snapshot, sha256, signature: sign(null, signingBytes(sha256), key.privateKeyPem).toString('base64url') };
+}
+
+function sealValid(entry: { record: { kind: string; gate_public_jwk: GateKey['publicJwk'] }; sha256: string; signature: string }, kind: string, trustedGateKey: GateKey['publicJwk']): boolean {
+  try {
+    return entry.record.kind === kind && digest(entry.record) === entry.sha256 &&
+      admissionCanonicalJson(entry.record.gate_public_jwk) === admissionCanonicalJson(trustedGateKey) &&
+      verify(null, signingBytes(entry.sha256), createPublicKey({ key: trustedGateKey, format: 'jwk' }), Buffer.from(entry.signature, 'base64url'));
+  } catch { return false; }
 }
 
 /** Create-only files, fsynced before returning, one UUID-named JSON per decision. No overwrite,
@@ -96,7 +137,7 @@ export function createFileAdmissionLog(directory: string): AdmissionLog {
     findChallenge(nonce) {
       const file = challengeFile(nonce);
       if (!existsSync(file)) return null;
-      const challenge = parseChallengeEnvelope(readFileSync(file, 'utf8'));
+      const challenge = parseGateChallenge(readFileSync(file, 'utf8'));
       if (!challenge || challenge.challenge !== nonce) throw new Error('invalid retained challenge');
       return challenge;
     },
@@ -115,10 +156,8 @@ export function publicPresentationKeys(keys: readonly PresentationJwk[]): Presen
   }));
 }
 
-/** Recheck the receipt against an independently retained gate key and recheck the token at the
- * original verification time. Never fetch keys, contact Provian, or claim a replay slot.
- * The gate's signed on-chain observation is historical evidence, not a fresh Base read. */
-export async function reverifyAdmission(entry: AdmissionEntry, trustedGateKey: GateKey['publicJwk'], policy?: GatePolicy): Promise<{
+export interface AdmissionReverification {
+  readonly kind: 'admission';
   receipt_valid: boolean;
   challenge: string;
   presentation: VerifyPresentationResult | null;
@@ -127,23 +166,46 @@ export async function reverifyAdmission(entry: AdmissionEntry, trustedGateKey: G
   anchor_check: ReturnType<typeof offlineAnchorCheck>;
   verification_matches: boolean | null;
   policy_check: 'matches' | 'mismatch' | 'not_run';
-}> {
+}
+
+export interface ModeChangeReverification {
+  readonly kind: 'mode_change';
+  readonly receipt_valid: true;
+  readonly gate: string;
+  readonly action_class: string;
+  readonly from: EnforcementMode | null;
+  readonly to: EnforcementMode;
+  readonly at: string;
+}
+
+function isModeChangeEntry(entry: AdmissionEntry | ModeChangeEntry): entry is ModeChangeEntry {
+  return (entry.record as { kind?: unknown }).kind === 'provian-gate-mode-change.v1';
+}
+
+/** Recheck the receipt against an independently retained gate key and recheck the token at the
+ * original verification time. Never fetch keys, contact Provian, or claim a replay slot.
+ * The gate's signed on-chain observation is historical evidence, not a fresh Base read.
+ * A mode-change entry is checked for its seal and returned as what it records. */
+export async function reverifyAdmission(entry: ModeChangeEntry, trustedGateKey: GateKey['publicJwk']): Promise<ModeChangeReverification>;
+export async function reverifyAdmission(entry: AdmissionEntry, trustedGateKey: GateKey['publicJwk'], policy?: GatePolicy): Promise<AdmissionReverification>;
+export async function reverifyAdmission(entry: AdmissionEntry | ModeChangeEntry, trustedGateKey: GateKey['publicJwk'], policy?: GatePolicy): Promise<AdmissionReverification | ModeChangeReverification>;
+export async function reverifyAdmission(entry: AdmissionEntry | ModeChangeEntry, trustedGateKey: GateKey['publicJwk'], policy?: GatePolicy): Promise<AdmissionReverification | ModeChangeReverification> {
+  if (isModeChangeEntry(entry)) {
+    if (!sealValid(entry, 'provian-gate-mode-change.v1', trustedGateKey)) throw new Error('mode-change receipt signature invalid (or untrusted gate key)');
+    const r = entry.record;
+    return { kind: 'mode_change', receipt_valid: true, gate: r.gate, action_class: r.action_class, from: r.from, to: r.to, at: r.at };
+  }
   const record = entry.record;
-  let receiptValid = false;
-  try {
-    receiptValid = record.kind === 'provian-gate-admission.v1' && digest(record) === entry.sha256 &&
-      admissionCanonicalJson(record.gate_public_jwk) === admissionCanonicalJson(trustedGateKey) &&
-      verify(null, signingBytes(entry.sha256), createPublicKey({ key: trustedGateKey, format: 'jwk' }), Buffer.from(entry.signature, 'base64url'));
-  } catch { receiptValid = false; }
+  const receiptValid = sealValid(entry, 'provian-gate-admission.v1', trustedGateKey);
   if (!receiptValid) throw new Error('admission receipt signature invalid (or untrusted gate key)');
   const noNetwork: typeof fetch = async () => { throw new Error('offline admission verification forbids network'); };
   let challenge = 'unavailable';
   let presentation: VerifyPresentationResult | null = null;
+  const retained = record.challenge ? parseGateChallenge(record.challenge) : null;
   if (record.challenge) {
-    const verdict = await verifyChallengeEnvelope(record.challenge, {
-      fetchRequesterKeys: async (domain) => domain === record.decision.gate ? [trustedGateKey] : [],
-      nowSeconds: record.verified_at_seconds,
-    });
+    const verdict = retained
+      ? await verifyGateChallenge(retained, { domain: record.decision.gate, publicJwk: trustedGateKey }, record.verified_at_seconds)
+      : { status: 'invalid' as const, reason: 'malformed' as const };
     challenge = verdict.status === 'invalid' ? `invalid:${verdict.reason}` : verdict.status;
     presentation = await verifyPresentationToken(record.token.trim(), {
       challenge: record.challenge, jwks: record.verification.jwks, nowSeconds: record.verified_at_seconds,
@@ -165,13 +227,24 @@ export async function reverifyAdmission(entry: AdmissionEntry, trustedGateKey: G
       const view: VerifiedView = { tier: presentation.tier, presentationId: presentation.presentationId,
         presenterAddress: presentation.presenterAddress.toLowerCase(), presenterWalletId: presentation.sub,
         requester: presentation.requester, predicates: presentation.predicates ?? [], standing: presentation.standing ?? {},
-        disclosed: presentation.disclosed ?? {}, disclosures: presentation.disclosures ?? [], challengeExpiresAt: presentation.challengeExpiresAt };
-      const reasons = evaluatePredicates(policy.predicates, view.predicates);
-      reasons.push(...policy.standing(view), ...(policy.disclosed?.(view) ?? []));
-      if (view.requester?.type !== 'domain' || view.requester.id !== record.decision.gate) reasons.push('the presentation was not issued against a challenge the relay verified as ours');
-      const outcome = reasons.length ? 'block' : 'allow';
-      const report = buildReport({ policy, view, decision: outcome, reasons: outcome === 'allow' ? record.decision.reasons : reasons, nowSeconds: record.verified_at_seconds });
-      policyCheck = outcome === record.decision.decision && admissionCanonicalJson(report) === admissionCanonicalJson(record.decision.report) &&
+        disclosed: presentation.disclosed ?? {}, disclosures: presentation.disclosures ?? [], challengeExpiresAt: presentation.challengeExpiresAt,
+        extensions: extensionsOf(presentation) };
+      const ctx = record.context;
+      let approval: ApprovalVerdict = null;
+      if (ctx?.approval) {
+        const v = await approvalVerdictFor(ctx.approval, policy, view, {
+          jwks: record.verification.jwks, gate: { domain: record.decision.gate, publicJwk: trustedGateKey }, nowSeconds: record.verified_at_seconds,
+        });
+        approval = v.ok ? (ctx.approval.claim === 'first' ? { ok: true, request_id: v.request_id } : { ok: false, reason: ctx.approval.claim }) : { ok: false, reason: v.reason };
+      }
+      const evaluation = evaluatePolicy(policy, view, {
+        gateDomain: record.decision.gate, envelopePresenter: retained?.presenter, mode: ctx?.mode ?? 'enforce',
+        ...(ctx?.request_key_thumbprint ? { requestKeyThumbprint: ctx.request_key_thumbprint } : {}),
+        gateStateReasons: ctx?.gate_state_reasons ?? [], approval,
+      });
+      const report = buildReport({ policy, view, decision: evaluation.decision, reasons: evaluation.reasons, nowSeconds: record.verified_at_seconds });
+      policyCheck = evaluation.decision === record.decision.decision && admissionCanonicalJson(report) === admissionCanonicalJson(record.decision.report) &&
+        (record.decision.would_have === undefined || record.decision.would_have === evaluation.would_have) &&
         admissionCanonicalJson(adverseStandingOf(view.standing)) === admissionCanonicalJson(record.decision.standing) ? 'matches' : 'mismatch';
     }
   }
@@ -180,7 +253,7 @@ export async function reverifyAdmission(entry: AdmissionEntry, trustedGateKey: G
     : original.reason === 'replayed' ? presentation.valid && record.decision.verification?.replay === 'replayed'
     : !presentation.valid && original.reason === presentation.reason;
   return {
-    receipt_valid: receiptValid, challenge, presentation,
+    kind: 'admission', receipt_valid: receiptValid, challenge, presentation,
     recorded_decision: record.decision.decision, recorded_replay: record.decision.verification,
     anchor_check: anchorCheck, verification_matches: matches, policy_check: policyCheck,
   };

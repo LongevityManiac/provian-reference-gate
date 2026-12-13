@@ -305,9 +305,30 @@ function reasonSentence(reason: string, view: VerifiedView | null, predicates: r
     return `${m[1] === 'false' ? 'Answered no' : 'Not answered'}: ${m[2]}`;
   }
   if (reason === 'local verify: replayed') return 'Refused: this presentation was already accepted here once';
+  const key = Object.keys(NAMED_REASONS).find((k) => reason === k || reason.startsWith(`${k}:`) || reason.startsWith(`${k} `));
+  if (key) return `${NAMED_REASONS[key]} (${reason})`;
   if (reason.startsWith('challenge: not one this gate issued')) return 'Refused: the challenge it answers was already answered, has expired, or is not this gate’s';
   return capital(reason.replace(/^this presenter’s /, 'the presenter’s '));
 }
+
+/** Sentences for the gate's named reasons (the code stays visible beside the sentence). */
+const NAMED_REASONS: Readonly<Record<string, string>> = {
+  request_key_unbound: 'Refused: the presentation commits no request key, so it cannot be bound to this request',
+  request_key_mismatch: 'Refused: the presentation commits a different key than the one that signed this request',
+  device_binding_required: 'Refused: this gate requires a presentation bound to a registered device, and this one is not',
+  session_content_not_clean: 'Refused: this gate requires a session that read only witnessed input',
+  session_content_tainted: 'The session read input no one witnessed, so a person must approve the action',
+  session_content_unknown: 'Nothing says what the session read, so a person must approve the action',
+  standing_handle_rotated: 'Refused: the presenter’s key has rotated since this presentation was issued',
+  device_revoked: 'Refused: the device that bound this presentation has been revoked',
+  presentation_extension_malformed: 'Refused: a field of the presentation is not in its stated shape',
+  step_up_device_binding_required: 'A step-up needs a presentation bound to a registered device',
+  step_up_approval_required: 'A step-up needs a person to approve the action this gate wrote',
+  step_up_approval_refused: 'The approval offered for this step-up did not verify',
+  'monitor': 'Admitted in monitor mode; enforcement would have refused',
+  'step-up approved': 'Admitted on a person’s approval of the action this gate wrote',
+  'answered by approval': 'Answered by that approval',
+};
 
 /** Write the report for a decision already made. */
 export function buildReport(input: {
@@ -336,7 +357,8 @@ export function buildReport(input: {
     }
     return { heading, lines };
   });
-  const why = decision === 'allow'
+  const plainAllow = decision === 'allow' && reasons.every((r) => r.startsWith('true: '));
+  const why = plainAllow
     ? ['Every question this gate asked was answered yes, and nothing in Standing objects.']
     : reasons.map((r) => `${reasonSentence(r, view, policy.predicates)}.`);
   return { sections, decision: decision === 'allow' ? 'ALLOW' : 'BLOCK', reasons: why, reason: why.join(' ') };

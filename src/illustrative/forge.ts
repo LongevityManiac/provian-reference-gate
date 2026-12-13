@@ -172,6 +172,8 @@ export interface ForgeOptions {
   disclosure?: 'disclose' | 'declined';
   /** Tamper with the DISCLOSED records after the presenter signed (a forged value a verifier must catch). */
   tamperDisclosed?: (records: DisclosedRecord[]) => DisclosedRecord[];
+  /** Extra signed payload fields (request key thumbprint, device, session content, standing handle). */
+  extraPayload?: Record<string, unknown>;
 }
 
 /** A reputation presentation token the way the relay would issue one, signed by the given issuer. */
@@ -227,6 +229,7 @@ export function forgeReputationToken(o: ForgeOptions): string {
     reputation: { facts, predicates: answered, redacted: [] },
     ...(answers.length > 0 ? { disclosures: o.tamperDisclosed ? answers.map((a) => (a.election === 'disclosed' ? { ...a, records: o.tamperDisclosed!([...(a.records ?? [])]) } : a)) : answers } : {}),
     ...(signed ? { chal_exp: chalExp, requester } : {}),
+    ...(o.extraPayload ?? {}),
   };
   const b64 = (v: unknown) => Buffer.from(JSON.stringify(v), 'utf8').toString('base64url');
   const header = b64({ alg: 'EdDSA', kid: o.issuer.kid, typ: 'provian-presentation+jwt' });

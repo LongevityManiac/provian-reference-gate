@@ -7,6 +7,21 @@
  */
 import type { CanonicalDisclosureRequest, DisclosureAnswer } from '@provian/agent-sdk';
 import type { GateReport } from './report.js';
+import type { PresentationExtensions } from './presentation-extensions.js';
+import type { GateAction } from './gate-action.js';
+
+/**
+ * How a gate enforces one action class:
+ *   monitor   admit; record what the decision would have been; invite the presenter to earn a record.
+ *   step_up   a policy objection demands a device-bound presentation, a gate-written approval and
+ *             the class's narrower scope.
+ *   enforce   a policy objection blocks.
+ */
+export type EnforcementMode = 'monitor' | 'step_up' | 'enforce';
+export const ENFORCEMENT_MODES: readonly EnforcementMode[] = ['monitor', 'step_up', 'enforce'];
+
+/** The invitation a monitor-mode gate sends with every admitted request. */
+export const EARN_RECORD_LINK = '<https://provian.ai/gates>; rel="provian-earn-record"';
 
 /** The frozen predicate grammar: five comparisons and one set membership. Nothing else exists. */
 export type PredicateOp = 'gte' | 'gt' | 'lte' | 'lt' | 'eq' | 'in';
@@ -57,6 +72,8 @@ export interface VerifiedView {
    */
   readonly disclosures: readonly DisclosureAnswer[];
   readonly challengeExpiresAt: number | null;
+  /** Device binding, session content, request key and standing handle (absent on older tokens). */
+  readonly extensions?: PresentationExtensions;
 }
 
 /**
@@ -85,6 +102,31 @@ export interface GatePolicy {
   standing(view: VerifiedView): string[];
   /** The gate's own rule over the disclosure answers (a declined request is a signed no). Reasons that BLOCK. */
   disclosed?(view: VerifiedView): string[];
+  /**
+   * Objections a gate-written approval can satisfy (in enforce and step_up modes alike): the request
+   * is admitted only with a device-bound presentation and an approved gate action. The reference
+   * helper is `sessionContentStepUp` (clean passes; tainted or unknown steps up).
+   */
+  stepUp?(view: VerifiedView): string[];
+  /** The action class this policy guards — the unit a mode is set for. Default: the slug. */
+  readonly actionClass?: string;
+  /** The narrower scope admitted after a step-up (default `step_up`). */
+  readonly stepUpScope?: string;
+  /** Require a device-bound presentation: the challenge says so, and an unbound one is refused. */
+  readonly requireDeviceBinding?: boolean;
+  /** Require a session the device's observer saw read only witnessed input: stated in the challenge, refused otherwise. */
+  readonly requireCleanSession?: boolean;
+}
+
+/** What admits a request a policy objected to, under step-up. */
+export interface StepUpRequirement {
+  readonly device_binding: true;
+  readonly gate_approval: true;
+  readonly scope: string;
+  /** The objections the approval answers. */
+  readonly reasons: readonly string[];
+  /** The gate-written action to carry for approval (absent when the presenter's wallet is unknown). */
+  readonly action?: GateAction;
 }
 
 /** Adverse standing as the decision shows it — read from the always-present `standing.*` facts. */
@@ -129,6 +171,23 @@ export interface Decision {
     readonly requester: { readonly type: 'domain' | 'wallet'; readonly id: string } | null;
     readonly challenge_expires_at: number | null;
   } | null;
+  /** The enforcement mode the action class was in (absent on receipts from before modes). */
+  readonly mode?: EnforcementMode;
+  /** What the decision would have been under enforcement — differs from `decision` only in monitor. */
+  readonly would_have?: 'allow' | 'block';
+  /** Present when a gate-written approval would admit what was blocked. */
+  readonly step_up?: StepUpRequirement;
+  /** The scope admitted: `full`, or the narrower step-up scope. */
+  readonly scope?: string;
+  /** A `Link` header value to send with the response (monitor's invitation). */
+  readonly link?: string;
+  /** The request key, device and session facts the decision read (absent when nothing verified). */
+  readonly binding?: {
+    readonly request_key_thumbprint: string | null;
+    readonly standing_handle: string | null;
+    readonly device: PresentationExtensions['device'];
+    readonly session_content: PresentationExtensions['sessionContent'];
+  };
   /** Every predicate the relay answered, with its co-signed result. */
   readonly predicates: readonly AnsweredPredicate[];
   /** The requester-named disclosure answers, as verified (empty when none were named or nothing verified). */

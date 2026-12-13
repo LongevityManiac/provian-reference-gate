@@ -1,0 +1,197 @@
+/**
+ * Graduated enforcement, device binding, session content, request-key binding and the sealed
+ * mode-change log. Every passing case has a RED twin that changes one input.
+ */
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { verifyChallengeEnvelope } from '@provian/agent-sdk';
+import { Gate, generateGateKey } from '../gate.js';
+import { createFileAdmissionLog, reverifyAdmission, AdmissionLogError, type AdmissionEntry, type ModeChangeEntry } from '../admission.js';
+import { counterpartyOnboarding } from '../examples/index.js';
+import { sessionContentStepUp } from '../policy.js';
+import { verifyGateChallenge } from '../challenge-require.js';
+import { forgeApprovalReceipt } from '../illustrative/approval-fixture.js';
+import { DOMAIN, forgeReputationToken, makeIssuer, makePresenter, type Presenter } from '../illustrative/forge.js';
+import { establishedPresenter, ILLUSTRATIVE_NOW as NOW } from '../illustrative/presenters.js';
+import { generateRequestKey } from '../http-signature.js';
+import { EARN_RECORD_LINK, type EnforcementMode, type GatePolicy } from '../types.js';
+import type { GateAction } from '../gate-action.js';
+
+const dirs: string[] = [];
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const noNetwork: typeof fetch = async () => { throw new Error('network forbidden'); };
+const BOUND = { bound: true, scheme: 'secure_enclave_p256', non_exportability: 'asserted', device_ref: 'devref_0123456789abcdef', continuity_days: 40, witnessed_share_bps: 6000, bound_via: 'registration' };
+const HANDLE = 'handle_0123456789abcdef';
+const FAILING = { 'continuity.active_days': 0 };
+
+async function setup(o: { modes?: Record<string, EnforcementMode>; log?: boolean } = {}) {
+  const issuer = makeIssuer(); const key = generateGateKey('k1');
+  const dir = mkdtempSync(path.join(tmpdir(), 'enforcement-')); dirs.push(dir);
+  const log = o.log ? createFileAdmissionLog(dir) : undefined;
+  const gate = await Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false, fetchFn: noNetwork, nowSeconds: () => NOW,
+    ...(o.modes ? { modes: o.modes } : {}), ...(log ? { admissionLog: log } : {}) });
+  const token = (policy: GatePolicy, extra: Record<string, unknown> = {}, facts: Record<string, number> = {}, presenter: Presenter = makePresenter()) => {
+    const c = gate.issueChallenge(policy);
+    return forgeReputationToken({ issuer, presenter, nowSeconds: NOW, facts: { ...establishedPresenter().facts, ...facts },
+      challenge: { audience: c.audience, challenge: c.challenge, expiresAt: c.expiresAt as number, predicates: c.predicates ?? [], disclosures: c.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } },
+      extraPayload: extra });
+  };
+  const entries = () => readdirSync(path.join(dir, 'entries')).map((n) => JSON.parse(readFileSync(path.join(dir, 'entries', n), 'utf8')) as AdmissionEntry | ModeChangeEntry);
+  return { issuer, key, gate, token, entries };
+}
+
+test('device binding required: the challenge says so under the gate signature; an unbound presentation is refused', async () => {
+  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'bound-onboarding', requireDeviceBinding: true };
+  const s = await setup();
+  const c = s.gate.issueChallenge(policy);
+  assert.deepEqual(c.require, { device_binding: true });
+  assert.equal((await verifyGateChallenge(c, { domain: DOMAIN, publicJwk: s.key.publicJwk }, NOW)).status, 'verified');
+  // The requirement is committed: an envelope with it stripped no longer verifies anywhere.
+  const { require: _r, ...stripped } = c;
+  assert.equal((await verifyGateChallenge(stripped, { domain: DOMAIN, publicJwk: s.key.publicJwk }, NOW)).status, 'invalid');
+  assert.equal((await verifyChallengeEnvelope(stripped, { fetchRequesterKeys: async () => [s.key.publicJwk], nowSeconds: NOW })).status, 'invalid');
+  // An envelope without `require` still signs exactly as before.
+  const plain = s.gate.issueChallenge(counterpartyOnboarding);
+  assert.equal(plain.require, undefined);
+  assert.equal((await verifyChallengeEnvelope(plain, { fetchRequesterKeys: async () => [s.key.publicJwk], nowSeconds: NOW })).status, 'verified');
+
+  assert.equal((await s.gate.decide(policy, s.token(policy, { device: BOUND }))).decision, 'allow');
+  for (const extra of [{ device: { bound: false } }, {}]) {
+    const d = await s.gate.decide(policy, s.token(policy, extra));
+    assert.equal(d.decision, 'block');
+    assert.ok(d.reasons.includes('device_binding_required'), JSON.stringify(d.reasons));
+  }
+  const malformed = await s.gate.decide(policy, s.token(policy, { device: { ...BOUND, non_exportability: 'trust-me' } }));
+  assert.ok(malformed.reasons.includes('presentation_extension_malformed: device'), JSON.stringify(malformed.reasons));
+});
+
+test('request key: the presentation must commit the key that signed the request', async () => {
+  const s = await setup();
+  const k = generateRequestKey();
+  const ok = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding, { request_key_thumbprint: k.thumbprint }), { requestKeyThumbprint: k.thumbprint });
+  assert.equal(ok.decision, 'allow', JSON.stringify(ok.reasons));
+  assert.equal(ok.binding?.request_key_thumbprint, k.thumbprint);
+  const unbound = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding), { requestKeyThumbprint: k.thumbprint });
+  assert.deepEqual(unbound.reasons, ['request_key_unbound']);
+  const other = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding, { request_key_thumbprint: generateRequestKey().thumbprint }), { requestKeyThumbprint: k.thumbprint });
+  assert.deepEqual(other.reasons, ['request_key_mismatch']);
+});
+
+test('monitor admits and records what enforcement would have done; enforce blocks the same token', async () => {
+  const s = await setup({ modes: { [counterpartyOnboarding.slug]: 'monitor' } });
+  const d = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding, {}, FAILING));
+  assert.equal(d.decision, 'allow');
+  assert.equal(d.mode, 'monitor');
+  assert.equal(d.would_have, 'block');
+  assert.equal(d.link, EARN_RECORD_LINK);
+  assert.ok(d.reasons.some((r) => r.startsWith('false: continuity.active_days')));
+  assert.equal(d.report.decision, 'ALLOW');
+  // Even an unreadable token is admitted in monitor, and recorded as a would-have block.
+  const junk = await s.gate.decide(counterpartyOnboarding, 'not-a-token');
+  assert.deepEqual([junk.decision, junk.would_have], ['allow', 'block']);
+  // RED: the same failing record under enforce.
+  await s.gate.setMode(counterpartyOnboarding.slug, 'enforce');
+  const e = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding, {}, FAILING));
+  assert.deepEqual([e.decision, e.would_have, e.mode, e.link], ['block', 'block', 'enforce', undefined]);
+  assert.equal(e.step_up, undefined);
+});
+
+test('step-up: a policy objection asks for a device-bound presentation and a gate-written approval; both admit the narrower scope', async () => {
+  const policy: GatePolicy = { ...counterpartyOnboarding, stepUpScope: 'read_only' };
+  const s = await setup({ modes: { [policy.slug]: 'step_up' } });
+  const presenter = makePresenter('wallet_aw_stepup');
+  const human = privateKeyToAccount(generatePrivateKey());
+  const first = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter));
+  assert.equal(first.decision, 'block');
+  assert.equal(first.step_up?.scope, 'read_only');
+  assert.equal(first.step_up?.device_binding, true);
+  const action = first.step_up?.action as GateAction;
+  assert.equal(action.agent.address, presenter.address);
+  assert.equal(action.fields.policy, policy.slug);
+  const receipt = await forgeApprovalReceipt(s.issuer, action, [human]);
+
+  const approved = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter), { approval: { receipt, action } });
+  assert.equal(approved.decision, 'allow', JSON.stringify(approved.reasons));
+  assert.equal(approved.scope, 'read_only');
+  // RED: the same approval twice (each action executes once).
+  const again = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter), { approval: { receipt, action } });
+  assert.equal(again.decision, 'block');
+  assert.ok(again.reasons.includes('step_up_approval_refused: gate_action_replayed'), JSON.stringify(again.reasons));
+  // RED: an approval without a device-bound presentation.
+  const second = (await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter))).step_up?.action as GateAction;
+  const r2 = await forgeApprovalReceipt(s.issuer, second, [human]);
+  const unbound = await s.gate.decide(policy, s.token(policy, { device: { bound: false } }, FAILING, presenter), { approval: { receipt: r2, action: second } });
+  assert.ok(unbound.reasons.includes('step_up_device_binding_required'), JSON.stringify(unbound.reasons));
+  // RED: another presenter carrying this presenter's approval.
+  const stolen = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, makePresenter('wallet_aw_thief')), { approval: { receipt: r2, action: second } });
+  assert.ok(stolen.reasons.includes('step_up_approval_refused: gate_action_wrong_agent'), JSON.stringify(stolen.reasons));
+  // RED: a binding failure is never stepped over.
+  const k = generateRequestKey();
+  const keyless = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter), { requestKeyThumbprint: k.thumbprint, approval: { receipt: r2, action: second } });
+  assert.equal(keyless.decision, 'block');
+  assert.ok(keyless.reasons.includes('request_key_unbound'));
+  assert.equal(keyless.step_up, undefined);
+});
+
+test('session content: clean passes; tainted or unknown steps up to a gate-written approval, in enforce mode too', async () => {
+  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-checked', stepUp: sessionContentStepUp };
+  const s = await setup();
+  assert.equal((await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'clean' }))).decision, 'allow');
+  for (const [extra, reason] of [[{ device: BOUND, session_content: 'tainted' }, 'session_content_tainted'], [{}, 'session_content_unknown']] as const) {
+    const d = await s.gate.decide(policy, s.token(policy, extra));
+    assert.equal(d.decision, 'block');
+    assert.deepEqual(d.step_up?.reasons, [reason]);
+    assert.ok(d.step_up?.action);
+  }
+  // A clean session required outright (stated in the challenge) is not steppable.
+  const strict: GatePolicy = { ...counterpartyOnboarding, slug: 'clean-only', requireCleanSession: true };
+  assert.deepEqual(s.gate.issueChallenge(strict).require, { session_content: 'clean' });
+  const tainted = await s.gate.decide(strict, s.token(strict, { device: BOUND, session_content: 'tainted' }));
+  assert.ok(tainted.reasons.includes('session_content_not_clean'));
+});
+
+test('every mode change is sealed in the admission log; receipts re-verify, step-ups included', async () => {
+  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-checked', stepUp: sessionContentStepUp };
+  const s = await setup({ log: true, modes: { [policy.slug]: 'monitor' } });
+  await s.gate.setMode(policy.slug, 'enforce', 'pilot over');
+  const modes = s.entries().filter((e): e is ModeChangeEntry => e.record.kind === 'provian-gate-mode-change.v1');
+  assert.deepEqual(modes.map((e) => [e.record.from, e.record.to]).sort(), [[null, 'monitor'], ['monitor', 'enforce']].sort());
+  for (const e of modes) assert.equal((await reverifyAdmission(e, s.key.publicJwk)).kind, 'mode_change');
+  // RED: a mode change edited after sealing.
+  const forged = structuredClone(modes[0]!);
+  (forged.record as { to: string }).to = modes[0]!.record.to === 'monitor' ? 'enforce' : 'monitor';
+  await assert.rejects(reverifyAdmission(forged, s.key.publicJwk), /mode-change receipt signature invalid/);
+
+  // A step-up decision with an approval re-verifies offline.
+  const presenter = makePresenter('wallet_aw_reverify');
+  const first = await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter));
+  const action = first.step_up?.action as GateAction;
+  const receipt = await forgeApprovalReceipt(s.issuer, action, [privateKeyToAccount(generatePrivateKey())]);
+  const approved = await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter), { approval: { receipt, action } });
+  assert.equal(approved.decision, 'allow', JSON.stringify(approved.reasons));
+  const entry = s.entries().find((e): e is AdmissionEntry => e.record.kind === 'provian-gate-admission.v1' && e.record.decision.at === approved.at && e.record.decision.decision === 'allow')!;
+  assert.equal(entry.record.context?.mode, 'enforce');
+  assert.equal(entry.record.context?.approval?.claim, 'first');
+  const r = await reverifyAdmission(entry, s.key.publicJwk, policy);
+  assert.equal(r.policy_check, 'matches');
+  // RED: the same receipt re-checked against a policy without the step-up rule disagrees.
+  const { stepUp: _s, ...noStepUp } = policy;
+  assert.equal((await reverifyAdmission(entry, s.key.publicJwk, noStepUp as GatePolicy)).policy_check, 'mismatch');
+});
+
+test('a mode change that cannot be logged does not take effect', async () => {
+  const issuer = makeIssuer(); const key = generateGateKey('k1');
+  const broken = { rememberChallenge() {}, findChallenge() { return null; }, async append() { throw new Error('disk full'); } };
+  await assert.rejects(Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false, admissionLog: broken, modes: { x: 'monitor' } }), AdmissionLogError);
+  const gate = await Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false });
+  const flaky = await Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false, admissionLog: broken });
+  await assert.rejects(flaky.setMode(counterpartyOnboarding.slug, 'monitor'), AdmissionLogError);
+  assert.equal(flaky.modeOf(counterpartyOnboarding), 'enforce');
+  await gate.setMode(counterpartyOnboarding.slug, 'monitor');
+  assert.equal(gate.modeOf(counterpartyOnboarding), 'monitor');
+  await assert.rejects(gate.setMode('x', 'lenient' as EnforcementMode), /unknown enforcement mode/);
+});

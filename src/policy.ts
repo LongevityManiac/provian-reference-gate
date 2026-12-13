@@ -109,3 +109,14 @@ export function adverseSentences(view: VerifiedView): string[] {
   for (const [k, v] of Object.entries(s.by_type)) out.push(`${k} = ${v}`);
   return out;
 }
+
+/**
+ * The reference session-content rule, for a policy's `stepUp`: a session the device's observer saw
+ * read only witnessed input (`clean`) passes; `tainted` or `unknown` (including a presentation with
+ * no device statement) steps up to a gate-written approval.
+ */
+export function sessionContentStepUp(view: VerifiedView): string[] {
+  const content = view.extensions?.sessionContent ?? 'unknown';
+  if (content === 'clean') return [];
+  return [content === 'tainted' ? 'session_content_tainted' : 'session_content_unknown'];
+}
