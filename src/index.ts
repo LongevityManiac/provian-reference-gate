@@ -8,21 +8,77 @@
  *
  * Serve gate.wellKnownDocument() at https://gate.example.com/.well-known/provian-requester.json.
  */
-export { Gate, generateGateKey, DEFAULT_RELAY_URL, type GateOptions } from './gate.js';
+export { Gate, generateGateKey, DEFAULT_RELAY_URL, type GateOptions, type DecideOptions } from './gate.js';
 export {
   describePredicate, canonicalPredicate, samePredicate, samePredicateSet, evaluatePredicates,
   describeDisclosure, sameDisclosureSet,
-  adverseStandingOf, adverseSentences, standingValue,
+  adverseStandingOf, adverseSentences, standingValue, sessionContentStepUp,
 } from './policy.js';
 export {
   counterpartyOnboarding, paymentRail, repositoryMerge, missionCriticalAction, sensitiveSite, examplePolicies,
   credentialRequest, credentialObjection, ILLUSTRATIVE_ATTESTATION, ILLUSTRATIVE_CREDENTIAL,
   type ExampleConfig, type AttestationFacts, type NamedCredential,
 } from './examples/index.js';
-export { exampleConfigFromEnv } from './config.js';
+export { exampleConfigFromEnv, hardeningConfigFromEnv, hardenPolicy, type HardeningConfig } from './config.js';
 export { buildReport, formatReport, REPORT_HEADINGS, type GateReport, type ReportSection, type ReportLine, type ReportHeading } from './report.js';
 export type {
   Predicate, PredicateOp, AnsweredPredicate, GateKey, GatePolicy, VerifiedView, Decision, AdverseStanding, VerificationRecord,
+  EnforcementMode, StepUpRequirement,
 } from './types.js';
+export { ENFORCEMENT_MODES, EARN_RECORD_LINK } from './types.js';
 
-export { createFileAdmissionLog, reverifyAdmission, AdmissionLogError, type AdmissionLog, type AdmissionEntry, type AdmissionRecord } from './admission.js';
+export {
+  createFileAdmissionLog, reverifyAdmission, sealModeChange, AdmissionLogError,
+  type AdmissionLog, type AdmissionEntry, type AdmissionRecord, type DecisionContext, type ModeChangeEntry, type ModeChangeRecord,
+  type AdmissionReverification, type ModeChangeReverification,
+} from './admission.js';
+
+// Request-bound presentations and bound sessions.
+export {
+  signRequest, verifyRequestSignature, readRequestSignature, signatureBase, requiredComponents, contentDigest, jwkThumbprint,
+  generateRequestKey, parseEd25519PublicJwk, parseSfDictionary, serializeInnerList,
+  WEB_BOT_AUTH_TAG, PRESENTATION_HEADER, REQUEST_KEY_HEADER, MAX_SIGNATURE_WINDOW_SECONDS,
+  type SignedRequest, type SignRequestOptions, type VerifyRequestOptions, type RequestSignatureVerdict, type RequestSignatureRefusal,
+  type RequestSignatureParams, type Ed25519PublicJwk,
+} from './http-signature.js';
+export { SessionRegistry, type SessionWindow, type FeedHealth, type WindowRefusal, type SessionRegistryOptions } from './sessions.js';
+export {
+  authorizeRequest, challengeResponse, paymentRequiredResponse, encodeChallengeHeader, decodeChallengeHeader, challengeFromWwwAuthenticate,
+  x402FacilitatorVerifier, PROVIAN_CHALLENGE_HEADER, PRESENTATION_EXTENSION_KEY,
+  type PaymentConfig, type HttpResponse, type RequestAuthorization, type AuthorizeOptions,
+} from './challenge-response.js';
+export {
+  issueGateChallenge, parseGateChallenge, verifyGateChallenge, parseChallengeRequire, requireLine,
+  type ChallengeRequire, type GateChallengeEnvelope,
+} from './challenge-require.js';
+export {
+  readPresentationExtensions, extensionsOf, NO_EXTENSIONS,
+  type PresentationExtensions, type DeviceFacts, type SessionContent, type NonExportability,
+} from './presentation-extensions.js';
+
+// Gate-written approvals.
+export {
+  buildGateAction, verifyGateAction, actionSha256, approvalMessage, verifyApprovalReceipt, executeIfApproved, claimGateAction,
+  GATE_ACTION_KIND, GATE_ACTION_SIGNING_TAG, GATE_APPROVAL_SIGNING_TAG, APPROVAL_RECEIPT_TYP,
+  type GateAction, type ApproverSource, type BuildGateActionParams, type VerifiedApproval, type VerifyApprovalOptions,
+  type ApprovalReceiptRefusal, type GateActionRefusal,
+} from './gate-action.js';
+
+// The standing feed.
+export {
+  StandingFeedSubscriber, createFileFeedCursorStore, createMemoryFeedCursorStore, feedTimeSeconds,
+  STANDING_FEED_TYP, FEED_HEAD_PATH, feedSegmentPath,
+  type FeedEntry, type FeedSegment, type FeedHead, type FeedCursor, type FeedCursorStore, type FeedPollResult, type StandingFeedOptions,
+} from './standing-feed.js';
+
+// Gates as witnesses.
+export {
+  signGateOutcome, verifyGateOutcome, postGateOutcome, outcomeGroup,
+  FAVORABLE_OUTCOMES, ADVERSE_OUTCOMES, GATE_OUTCOME_KIND, GATE_OUTCOME_SIGNING_TAG,
+  type GateOutcomeRecord, type GateOutcomeKind, type PostOutcomeResult,
+} from './outcome.js';
+
+// Graduated enforcement.
+export { evaluatePolicy, actionClassOf, isEnforcementMode, approvalVerdictFor, type EvaluationContext, type Evaluation, type ApprovalVerdict } from './enforcement.js';
+export { canonicalJson, sha256Tagged } from './canonical.js';
+export { verifyProvianJws, PROVIAN_ISSUER, type JwsVerdict, type JwsRefusal } from './provian-jws.js';

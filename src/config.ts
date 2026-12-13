@@ -6,8 +6,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createFileSeenStore, type PresentationSeenStore } from '@provian/agent-sdk';
 import { generateGateKey } from './gate.js';
-import type { GateKey } from './types.js';
+import type { EnforcementMode, GateKey, GatePolicy } from './types.js';
 import type { ExampleConfig } from './examples/index.js';
+import { isEnforcementMode } from './enforcement.js';
+import { sessionContentStepUp } from './policy.js';
+import { isRecord } from './canonical.js';
 
 export interface GateEnv {
   readonly domain: string;
@@ -19,6 +22,94 @@ export interface GateEnv {
   /** What the mission-critical and sensitive-site examples require (unset = the illustrative defaults). */
   readonly examples: ExampleConfig;
   readonly rpcUrl: string | undefined;
+  /** Hardening: modes, device binding, session content, sessions, the standing feed, payment. */
+  readonly hardening: HardeningConfig;
+}
+
+export interface HardeningConfig {
+  /** GATE_MODES=`<action class>=monitor|step_up|enforce,…` (unlisted classes enforce). */
+  readonly modes: Readonly<Record<string, EnforcementMode>>;
+  /** GATE_REQUIRE_DEVICE_BINDING=`<policy slug>,…` (or `all`). */
+  readonly requireDeviceBinding: readonly string[] | 'all';
+  /** GATE_SESSION_CONTENT_STEP_UP=`<policy slug>,…` (or `all`): tainted or unknown session content steps up. */
+  readonly sessionContentStepUp: readonly string[] | 'all';
+  /** GATE_FEED_URL: the standing feed's CDN base URL. Unset: no feed, so no bound-session windows. */
+  readonly feedUrl: string | undefined;
+  /** GATE_FEED_MAX_STALENESS_SECONDS (default 900). */
+  readonly feedMaxStalenessSeconds: number;
+  /** GATE_FEED_POLL_SECONDS (default 60). */
+  readonly feedPollSeconds: number;
+  /** GATE_SESSION_TTL_SECONDS (default 900). */
+  readonly sessionTtlSeconds: number;
+  /** GATE_PAYMENT_REQUIREMENTS_JSON=`{"<policy slug>": {"accepts": [...], "resource": {...}}}`. */
+  readonly payments: Readonly<Record<string, { accepts: Record<string, unknown>[]; resource?: { url: string; description?: string; mimeType?: string } }>>;
+  /** GATE_X402_FACILITATOR_URL: the facilitator that verifies and settles payments (required with payments). */
+  readonly facilitatorUrl: string | undefined;
+}
+
+function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`${name} must be a positive integer`);
+  return n;
+}
+
+function slugList(env: NodeJS.ProcessEnv, name: string): readonly string[] | 'all' {
+  const raw = env[name]?.trim();
+  if (!raw) return [];
+  if (raw === 'all') return 'all';
+  const list = raw.split(',').map((x) => x.trim()).filter(Boolean);
+  if (list.some((x) => !/^[a-z0-9-]+$/.test(x))) throw new Error(`${name} must be policy slugs separated by commas, or all`);
+  return list;
+}
+
+/** The hardening settings from the environment. Anything present but malformed throws. */
+export function hardeningConfigFromEnv(env: NodeJS.ProcessEnv = process.env): HardeningConfig {
+  const modes: Record<string, EnforcementMode> = {};
+  for (const pair of (env.GATE_MODES ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    const [cls, mode, extra] = pair.split('=').map((x) => x.trim());
+    if (!cls || extra !== undefined || !isEnforcementMode(mode)) throw new Error('GATE_MODES must be <action class>=monitor|step_up|enforce, separated by commas');
+    modes[cls] = mode;
+  }
+  const feedUrl = env.GATE_FEED_URL?.trim() || undefined;
+  if (feedUrl !== undefined && !/^https:\/\//.test(feedUrl)) throw new Error('GATE_FEED_URL must be https');
+  let payments: HardeningConfig['payments'] = {};
+  const rawPayments = env.GATE_PAYMENT_REQUIREMENTS_JSON?.trim();
+  if (rawPayments) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(rawPayments); } catch { throw new Error('GATE_PAYMENT_REQUIREMENTS_JSON is not JSON'); }
+    if (!isRecord(parsed)) throw new Error('GATE_PAYMENT_REQUIREMENTS_JSON must map policy slugs to { accepts, resource? }');
+    for (const v of Object.values(parsed)) {
+      if (!isRecord(v) || !Array.isArray(v.accepts) || v.accepts.length === 0 || !v.accepts.every(isRecord)) {
+        throw new Error('GATE_PAYMENT_REQUIREMENTS_JSON: every entry needs a non-empty accepts list');
+      }
+    }
+    payments = parsed as HardeningConfig['payments'];
+  }
+  const facilitatorUrl = env.GATE_X402_FACILITATOR_URL?.trim() || undefined;
+  if (Object.keys(payments).length > 0 && !facilitatorUrl) throw new Error('GATE_PAYMENT_REQUIREMENTS_JSON needs GATE_X402_FACILITATOR_URL (a paid resource the gate cannot verify is refused)');
+  return {
+    modes,
+    requireDeviceBinding: slugList(env, 'GATE_REQUIRE_DEVICE_BINDING'),
+    sessionContentStepUp: slugList(env, 'GATE_SESSION_CONTENT_STEP_UP'),
+    feedUrl,
+    feedMaxStalenessSeconds: positiveInt(env, 'GATE_FEED_MAX_STALENESS_SECONDS', 900),
+    feedPollSeconds: positiveInt(env, 'GATE_FEED_POLL_SECONDS', 60),
+    sessionTtlSeconds: positiveInt(env, 'GATE_SESSION_TTL_SECONDS', 900),
+    payments,
+    facilitatorUrl,
+  };
+}
+
+/** Apply the hardening settings to a policy (device binding, the session-content step-up rule). */
+export function hardenPolicy(policy: GatePolicy, h: HardeningConfig): GatePolicy {
+  const named = (list: readonly string[] | 'all'): boolean => list === 'all' || list.includes(policy.slug);
+  return {
+    ...policy,
+    ...(named(h.requireDeviceBinding) ? { requireDeviceBinding: true } : {}),
+    ...(named(h.sessionContentStepUp) ? { stepUp: sessionContentStepUp } : {}),
+  };
 }
 
 /**
@@ -53,6 +144,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): GateEnv {
     port,
     examples: exampleConfigFromEnv(env),
     rpcUrl: env.BASE_RPC_URL?.trim() || undefined,
+    hardening: hardeningConfigFromEnv(env),
   };
 }
 
