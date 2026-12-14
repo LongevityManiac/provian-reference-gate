@@ -201,7 +201,7 @@ without `sig`). `outcome` is `completed` or `paid`, or one of `violated_policy`,
 `harmful_output`, `security_incident`; `occurred_at` is in unix seconds.
 `postGateOutcome(relayUrl, record)` posts it to `/v1/gates/outcomes`.
 
-The gate that filed an adverse outcome may withdraw it once:
+The gate that filed an adverse outcome may withdraw it once, within 31 days of Provian recording it:
 `signGateOutcomeWithdrawal({ gate, key, outcome_id, withdrawn_at })` signs
 `{ v: 1, kind: 'provian-gate-outcome-withdrawal', gate, kid, outcome_id, withdrawn_at, sig }`
 (Ed25519 over `provian-gate-outcome-withdrawal-v1\n` + canonical JSON of the record without `sig`), where

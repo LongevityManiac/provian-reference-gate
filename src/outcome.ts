@@ -16,7 +16,8 @@
  * presentation that was issued against this gate's challenge, and only from a gate that is not one
  * of the presenter's own identities. An adverse outcome enters the standing feed.
  *
- * The gate that filed an adverse outcome may withdraw it, once, with a record under the same key:
+ * The gate that filed an adverse outcome may withdraw it, once, within 31 days of Provian recording it,
+ * with a record under the same key:
  *
  *   { v: 1, kind: 'provian-gate-outcome-withdrawal', gate, kid, outcome_id, withdrawn_at, sig }
  *
