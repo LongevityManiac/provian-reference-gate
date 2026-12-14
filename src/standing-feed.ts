@@ -9,6 +9,7 @@
  *   device_revoked    a device was revoked                  → end windows with that device_ref
  *   adverse_event     something adverse was recorded        → re-run the policy: the next request on
  *   adverse_outcome   a gate reported an adverse outcome      that handle's windows presents afresh
+ *   outcome_withdrawn a gate withdrew an adverse outcome      (the policy runs on the current record)
  *
  * Files (each a Provian compact JWS, typ `provian-standing-feed+jwt`, verified with Provian's keys):
  *

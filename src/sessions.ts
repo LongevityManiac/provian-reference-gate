@@ -48,7 +48,7 @@ export interface SessionRegistryOptions {
   readonly memorySeconds?: number;
 }
 
-export type FeedEventKind = 'key_rotated' | 'device_revoked' | 'adverse_event' | 'adverse_outcome';
+export type FeedEventKind = 'key_rotated' | 'device_revoked' | 'adverse_event' | 'adverse_outcome' | 'outcome_withdrawn';
 
 export class SessionRegistry {
   readonly ttlSeconds: number;
@@ -154,6 +154,7 @@ export class SessionRegistry {
         break;
       case 'adverse_event':
       case 'adverse_outcome':
+      case 'outcome_withdrawn':
         this.markForRerun(event.handle);
         break;
       default:

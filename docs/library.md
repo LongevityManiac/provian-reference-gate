@@ -185,7 +185,7 @@ first segment with events replaces it. It applies new events to the registry fro
 |---|---|
 | `key_rotated` | windows with that handle end; a fresh presentation with it is refused (`standing_handle_rotated`) |
 | `device_revoked` | windows with that `device_ref` end; a fresh presentation from it is refused (`device_revoked`) |
-| `adverse_event`, `adverse_outcome` | the next request on that handle's windows must present afresh, so the policy runs again on the current record |
+| `adverse_event`, `adverse_outcome`, `outcome_withdrawn` | the next request on that handle's windows must present afresh, so the policy runs again on the current record |
 
 A bad signature, a broken chain, a mismatched head or a rollback marks the feed broken and suspends
 every window at once. A head older than `maxStalenessSeconds`, or no readable head once the last one
@@ -200,6 +200,15 @@ under the gate's domain key (Ed25519 over `provian-gate-outcome-v1\n` + canonica
 without `sig`). `outcome` is `completed` or `paid`, or one of `violated_policy`, `exceeded_scope`,
 `harmful_output`, `security_incident`; `occurred_at` is in unix seconds.
 `postGateOutcome(relayUrl, record)` posts it to `/v1/gates/outcomes`.
+
+The gate that filed an adverse outcome may withdraw it once:
+`signGateOutcomeWithdrawal({ gate, key, outcome_id, withdrawn_at })` signs
+`{ v: 1, kind: 'provian-gate-outcome-withdrawal', gate, kid, outcome_id, withdrawn_at, sig }`
+(Ed25519 over `provian-gate-outcome-withdrawal-v1\n` + canonical JSON of the record without `sig`), where
+`outcome_id` is the `<presentation_id>__adverse` id Provian returned on acceptance.
+`postGateOutcomeWithdrawal(relayUrl, record)` posts it to `/v1/gates/outcomes/withdraw`. Provian records
+the withdrawal on the presenter's record, the outcome stops counting in its standing, and the
+standing feed carries `outcome_withdrawn`. Favorable outcomes are not withdrawn.
 
 ## The capability examples
 

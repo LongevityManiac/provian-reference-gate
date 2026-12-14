@@ -49,11 +49,15 @@ test('windows stay suspended until a head verifies; then rotation, revocation an
   const revoked = windowFor(s.registry, H(2), D(2));
   const adverse = windowFor(s.registry, H(3), D(3));
   const untouched = windowFor(s.registry, H(4), D(4));
+  const withdrawn = windowFor(s.registry, H(5), D(5));
   s.feed.append([{ kind: 'key_rotated', handle: H(1) }, { kind: 'device_revoked', handle: H(2), device_ref: D(2) }]);
-  s.feed.append([{ kind: 'adverse_outcome', handle: H(3) }], { newSegment: true });
+  s.feed.append([{ kind: 'adverse_outcome', handle: H(3) }, { kind: 'outcome_withdrawn', handle: H(5) }], { newSegment: true });
   const r = await s.sub.poll();
   assert.equal(r.status, 'fresh', JSON.stringify(r));
-  assert.equal(r.applied, 3);
+  assert.equal(r.applied, 4);
+  // A withdrawn outcome re-runs the policy on the current record; the handle is not refused.
+  assert.deepEqual(s.registry.find(withdrawn, 'p', NOW), { ok: false, reason: 'session_rerun_required' });
+  assert.deepEqual(s.registry.refusalsFor(H(5), D(5), NOW), []);
   assert.deepEqual(s.registry.find(rotated, 'p', NOW), { ok: false, reason: 'session_none' });
   assert.deepEqual(s.registry.find(revoked, 'p', NOW), { ok: false, reason: 'session_none' });
   assert.deepEqual(s.registry.find(adverse, 'p', NOW), { ok: false, reason: 'session_rerun_required' });
