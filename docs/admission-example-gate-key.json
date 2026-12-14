@@ -1,6 +1,6 @@
 {
   "kty": "OKP",
   "crv": "Ed25519",
-  "x": "r4j16CEDAfi3C8I4MqiflU0NVfyr-UGliEvtdzdRtUo",
+  "x": "srp3ofkNCM67bVl6N0S7wI_IysEFXrEjOeHHT0aqoMk",
   "kid": "gate-k1"
 }

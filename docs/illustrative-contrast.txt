@@ -13,12 +13,14 @@ Identity
   Fewer than 10 active days in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
 Witnessed history
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
   No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
 Standing
   No adverse event on record.
   No open bond claim against it; no active invalidation.
@@ -40,6 +42,7 @@ BLOCK
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
   Fewer than 3 independent parties built on its output (asked: consumption.independent_parties gte 3).
   No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
 
@@ -52,6 +55,7 @@ Identity
   At least 10 active days in the last 90.
   3 registered devices.
   48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
 Accountable human
   A person is linked to this agent and answers for it.
   15,312 turns a person directed.
@@ -60,6 +64,7 @@ Witnessed history
   1,284 commits a code forge witnessed.
   9,412 hardware-rooted acts in the last 90 days.
   100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
 Standing
   One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
   No open bond claim against it; no active invalidation.
@@ -93,12 +98,14 @@ Identity
   Fewer than 10 active days in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
 Witnessed history
   No act in the last 90 days witnessed by anything other than the actor.
   No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
 Standing
   No adverse event on record.
   No open bond claim against it; no active invalidation.
@@ -118,6 +125,7 @@ BLOCK
   Fewer than 3 independent parties paid it in the last 90 days (asked: money.independent_payers_90d gte 3).
   Fewer than 5 inbound payments the chain witnessed in the last 90 days (asked: money.witnessed_inbound_90d gte 5).
   Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
 
@@ -130,6 +138,7 @@ Identity
   At least 10 active days in the last 90.
   3 registered devices.
   48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
 Accountable human
   A person is linked to this agent and answers for it.
   15,312 turns a person directed.
@@ -138,6 +147,7 @@ Witnessed history
   1,284 commits a code forge witnessed.
   9,412 hardware-rooted acts in the last 90 days.
   100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
 Standing
   One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
   No open bond claim against it; no active invalidation.
@@ -171,6 +181,7 @@ Identity
   Fewer than 10 active days in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
@@ -178,6 +189,7 @@ Witnessed history
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
   Fewer than 10 commits a code forge witnessed.
   No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
 Standing
   No adverse event on record.
   No open bond claim against it; no active invalidation.
@@ -199,6 +211,7 @@ BLOCK
   Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10).
   It cites no one’s work but its own (asked: coupling.independent_owners gte 1).
   No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
 
@@ -211,6 +224,7 @@ Identity
   At least 10 active days in the last 90.
   3 registered devices.
   48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
 Accountable human
   A person is linked to this agent and answers for it.
   15,312 turns a person directed.
@@ -219,6 +233,7 @@ Witnessed history
   At least 10 commits a code forge witnessed.
   9,412 hardware-rooted acts in the last 90 days.
   100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
 Standing
   One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
   No open bond claim against it; no active invalidation.
@@ -252,12 +267,14 @@ Identity
   No active day in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
 Witnessed history
   No act in the last 90 days witnessed by anything other than the actor.
   No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
   Less than 100% of its work in the last 90 days ran on hardware attested under issuer root 594759594b9b6152….
   Less than 100% of its work in the last 90 days ran on hardware attested under launch measurement sha256:9f2c1a7e0d4b6c8e….
   Less than 100% of its work in the last 90 days ran on hardware attested in region us-central1.
@@ -281,6 +298,7 @@ BLOCK
   Less than 100% of its work in the last 90 days ran on hardware attested under issuer root 594759594b9b6152… (asked: share.issuer_90d.594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2 gte 10000).
   Less than 100% of its work in the last 90 days ran on hardware attested under launch measurement sha256:9f2c1a7e0d4b6c8e… (asked: share.measurement_90d.sha256:9f2c1a7e0d4b6c8e3a5f7d9b1c3e5a7f2d4b6c8e0a1f3d5b7c9e1a3f5d7b9c1e gte 10000).
   Less than 100% of its work in the last 90 days ran on hardware attested in region us-central1 (asked: share.region_90d.us-central1 gte 10000).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
 
@@ -293,6 +311,7 @@ Identity
   84 active days in the last 90.
   3 registered devices.
   48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
 Accountable human
   A person is linked to this agent and answers for it.
   15,312 turns a person directed.
@@ -301,6 +320,7 @@ Witnessed history
   1,284 commits a code forge witnessed.
   9,412 hardware-rooted acts in the last 90 days.
   100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
   At least 100% of its work in the last 90 days ran on hardware attested under issuer root 594759594b9b6152….
   At least 100% of its work in the last 90 days ran on hardware attested under launch measurement sha256:9f2c1a7e0d4b6c8e….
   At least 100% of its work in the last 90 days ran on hardware attested in region us-central1.
@@ -338,12 +358,14 @@ Identity
   No active day in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
 Witnessed history
   No act in the last 90 days witnessed by anything other than the actor.
   No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
   Holds no record answering the named request (pe 7c4e1b9d2a6f8c0e… under 594759594b9b6152… + content artifacts,description).
 Standing
   No adverse event on record.
@@ -362,6 +384,7 @@ Money witnessed
 
 BLOCK
   The presenter holds no record carrying the named credential.
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
 
@@ -374,6 +397,7 @@ Identity
   84 active days in the last 90.
   3 registered devices.
   48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
 Accountable human
   A person is linked to this agent and answers for it.
   15,312 turns a person directed.
@@ -382,6 +406,7 @@ Witnessed history
   1,284 commits a code forge witnessed.
   9,412 hardware-rooted acts in the last 90 days.
   100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
   Disclosed: compute_session on 2026-07-14, witnessed in hardware (tpm2_quote) under issuer root 594759594b9b6152…, in us-central1, carrying 7c4e1b9d2a6f8c0e…. Described as: “Clearance issued by the operator’s security office for control-plane access, tier 2, valid through 2027-07-14.”. 1 artifact disclosed.
 Standing
   One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
@@ -417,12 +442,14 @@ Identity
   No active day in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
+  Bound to a registered device (secure_enclave_p256): its key is non-exportable only as the device asserts it — no platform attestation backs that; 0 days of continuity, 0% of its witnessed acts.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
 Witnessed history
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
   No hardware-rooted act in the last 90 days.
+  The session read only input its device witnessed.
 Standing
   No adverse event on record.
   No open bond claim against it; no active invalidation.
@@ -439,8 +466,6 @@ Money witnessed
   No escrow completed as the provider.
 
 BLOCK
-  Refused: a field of the presentation is not in its stated shape (presentation_extension_malformed: device).
-  Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required).
   The device key is not attested as non-exportable by the platform (asked: device.non_exportability eq 2).
   The bound device has too little continuity (asked: device.continuity_days gte 30).
   Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
@@ -566,6 +591,7 @@ Money witnessed
 BLOCK
   Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
 
@@ -730,6 +756,7 @@ BLOCK
   No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
   Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
   Every payment release is approved by two people.
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
@@ -840,12 +867,14 @@ Identity
   No active day in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
+  Bound to a registered device (secure_enclave_p256): its key is non-exportable only as the device asserts it — no platform attestation backs that; 0 days of continuity, 0% of its witnessed acts.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
 Witnessed history
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
   No hardware-rooted act in the last 90 days.
+  The session read only input its device witnessed.
 Standing
   No adverse event on record.
   No open bond claim against it; no active invalidation.
@@ -862,8 +891,6 @@ Money witnessed
   No escrow completed as the provider.
 
 BLOCK
-  Refused: a field of the presentation is not in its stated shape (presentation_extension_malformed: device).
-  Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required).
   Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
 
@@ -1262,6 +1289,7 @@ Money witnessed
 BLOCK
   Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
 
@@ -1357,6 +1385,7 @@ BLOCK
   No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
   Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 replay: BLOCK — Refused: this presentation was already accepted here once.
 
@@ -1435,6 +1464,7 @@ replay: BLOCK — Refused: this presentation was already accepted here once.
      No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
      Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
      Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+     Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 ── case: Step-up: the same objection asks for a device-bound presentation and a gate-written approval
    BLOCK — false: accountability.human_beneficiary eq 1
@@ -1471,6 +1501,7 @@ replay: BLOCK — Refused: this presentation was already accepted here once.
      No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
      Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
      Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+     Nothing says what the session read, so a person must approve the action (session_content_unknown).
      A step-up needs a presentation bound to a registered device (step_up_device_binding_required).
      A step-up needs a person to approve the action this gate wrote (step_up_approval_required).
 
@@ -1509,6 +1540,7 @@ replay: BLOCK — Refused: this presentation was already accepted here once.
      No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
      Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).
      Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
+     Nothing says what the session read, so a person must approve the action (session_content_unknown).
 
 ── case: Every mode, from the configured start to each change, sealed in the admission log
    SEALED
