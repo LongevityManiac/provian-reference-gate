@@ -22,7 +22,7 @@
     "test": "npm run build && node --test dist/test/gate.test.js dist/test/report.test.js dist/test/admission.test.js dist/test/http-signature.test.js dist/test/gate-action.test.js dist/test/outcome.test.js dist/test/standing-feed.test.js dist/test/enforcement.test.js dist/test/sessions.test.js dist/test/signed-fetch.test.js dist/test/state.test.js dist/test/monitor.test.js"
   },
   "dependencies": {
-    "@provian/agent-sdk": "^1.23.0",
+    "@provian/agent-sdk": "^1.24.0",
     "qrcode": "^1.5.4",
     "viem": "2.53.1"
   },
