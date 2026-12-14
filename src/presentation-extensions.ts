@@ -6,6 +6,8 @@
  *                            committed when it presented; every signed request must use that key.
  *   device                   { bound: true, scheme, non_exportability: 'attested' | 'asserted',
  *                              device_ref, continuity_days, witnessed_share_bps, bound_via }
+ *                            bound_via: registration | existing_device | linked_human | unapproved (a device
+ *                            added while its owner has another, before an existing device approved it)
  *                            or { bound: false }. A registered device signed the presentation
  *                            binding when bound.
  *   session_content          'clean' | 'tainted' | 'unknown': what the device's observer saw the
@@ -24,7 +26,7 @@ import { isRecord } from './canonical.js';
 export type SessionContent = 'clean' | 'tainted' | 'unknown';
 export type NonExportability = 'attested' | 'asserted';
 export type DeviceScheme = 'secure_enclave_p256' | 'tpm2_quote' | 'apple_app_attest' | 'android_key' | 'tpm_p256';
-export type BoundVia = 'existing_device' | 'linked_human' | 'registration';
+export type BoundVia = 'existing_device' | 'linked_human' | 'registration' | 'unapproved';
 
 export type DeviceFacts =
   | {
@@ -66,7 +68,7 @@ function parseDevice(v: unknown): DeviceFacts | 'malformed' {
   if (typeof ref !== 'string' || !OPAQUE.test(ref)) return 'malformed';
   if (typeof days !== 'number' || !Number.isInteger(days) || days < 0) return 'malformed';
   if (typeof bps !== 'number' || !Number.isInteger(bps) || bps < 0 || bps > 10_000) return 'malformed';
-  if (via !== 'existing_device' && via !== 'linked_human' && via !== 'registration') return 'malformed';
+  if (via !== 'existing_device' && via !== 'linked_human' && via !== 'registration' && via !== 'unapproved') return 'malformed';
   return { bound: true, scheme: scheme as DeviceScheme, non_exportability: nx, device_ref: ref, continuity_days: days, witnessed_share_bps: bps, bound_via: via };
 }
 

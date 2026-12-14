@@ -223,3 +223,12 @@ test('a TPM-resident device key (tpm_p256) is a recognized scheme; RED: an unkno
   const bad = readPresentationExtensions({ device: { ...BOUND, scheme: 'tpm_p384' } });
   assert.deepEqual(bad.malformed, ['device']);
 });
+
+test('a device not yet approved by its owner\'s other device (bound_via unapproved) is well-formed; RED: an unknown bound_via is malformed', async () => {
+  const { readPresentationExtensions } = await import('../presentation-extensions.js');
+  const ok = readPresentationExtensions({ device: { ...BOUND, scheme: 'apple_app_attest', non_exportability: 'attested', bound_via: 'unapproved' } });
+  assert.deepEqual(ok.malformed, []);
+  assert.equal(ok.device?.bound === true ? ok.device.bound_via : null, 'unapproved');
+  const bad = readPresentationExtensions({ device: { ...BOUND, bound_via: 'self_declared' } });
+  assert.deepEqual(bad.malformed, ['device']);
+});

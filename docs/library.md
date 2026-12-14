@@ -109,7 +109,9 @@ those headers are sent. `expires - created` is at most 60 seconds and the nonce 
 
 The presentation payload may state `device` (`{ bound: true, scheme, non_exportability, device_ref,
 continuity_days, witnessed_share_bps, bound_via }` or `{ bound: false }`) and `session_content`
-(`clean` | `tainted` | `unknown`; no statement reads `unknown`). `readPresentationExtensions(payload)`
+(`clean` | `tainted` | `unknown`; no statement reads `unknown`). `bound_via` is `registration`,
+`existing_device`, `linked_human` or `unapproved` (a device added while its owner has another,
+before an existing device approved it). `readPresentationExtensions(payload)`
 reads them defensively; a field present in the wrong shape is refused
 (`presentation_extension_malformed: <field>`).
 
