@@ -1,7 +1,8 @@
 # The reference gate as a container. Run it anywhere that can serve HTTPS on your domain.
 FROM node:20-alpine
 WORKDIR /app
-COPY package.json package-lock.json* ./
+# The lockfile is tracked: `npm ci` installs exactly what it pins, from a clean clone.
+COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts && npm rebuild
 COPY tsconfig.json ./
 COPY src ./src
