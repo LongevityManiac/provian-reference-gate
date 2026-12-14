@@ -35,8 +35,9 @@ when the token is proven to answer that challenge: the SDK verifier, run offline
 challenge and the Provian keys the gate holds, at the presentation's own issuance time, without
 claiming the one-shot slot, accepts it. A token that only names the nonce records nothing, so a
 stranger cannot close someone else's challenge with a bad token. A refusal that may clear on a resend
-records nothing either — a relay that could not be reached or is rate limiting, a seen-store that
-could not be reached, an anchor read whose RPC failed, a clock behind the presenter's — and neither
+records nothing either — any relay answer other than its definite refusal of the token (HTTP 200,
+`valid: false`, a reason): no answer, a 4xx about the request, 429, 5xx; a seen-store that could not
+be reached, an anchor read whose RPC failed, a clock behind the presenter's — and neither
 do a replay of an accepted presentation or a token sent to another policy's endpoint. A state store
 that cannot record a decided answer throws `GateStateError` (503); as with an admission-log failure,
 a one-shot claim already made is not rolled back.
@@ -132,8 +133,9 @@ those headers are sent. `expires - created` is at most 60 seconds and the nonce 
   - a presentation: the signature is verified with the presented key. A token this gate already
     decided (`await gate.recordedDecision(policy, token)`: delivered to the return address first, or
     sent here before, while the presentation is inside its own deadline) is not decided again when
-    the request is signed by the key the presentation committed and the action class is still in
-    the mode it was decided under: an allow is reused, a block is `403` with that decision, and
+    the request is signed by the key the presentation committed and the policy stands exactly as it
+    was decided under (`gate.policyFingerprint(policy)`: its questions, disclosures, settings, rule
+    code, the action class's mode and the gate, stored with the answer): an allow is reused, a block is `403` with that decision, and
     nothing is claimed twice. An allow a gate-written approval admitted (`decision.approval`) is
     single-use: never reused, and it opens no window (`windowNotOpened: 'step_up_admits_once'`). Any other token — or the same token under
     another key — goes to `decide` with the signing key's thumbprint (`request_key_unbound` /

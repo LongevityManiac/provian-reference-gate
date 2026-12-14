@@ -204,7 +204,7 @@ test('RED — a refusal the presenter can fix by sending again (relay unreachabl
   for (const state of ['down', 'limited'] as const) {
     relayState = state;
     const d = await gate.decide(policy, token);
-    assert.deepEqual(d.reasons, ['relay verify: the relay could not be reached'], state);
+    assert.deepEqual(d.reasons, [state === 'down' ? 'relay verify: the relay could not be reached' : 'relay verify: the relay gave no verdict (HTTP 429)'], state);
     assert.equal((await gate.challengeStatus(policy, env.challenge))?.state, 'waiting', state);
     assert.equal(await gate.priorAnswer(policy, token), null, state);
   }
@@ -257,6 +257,43 @@ test('a state store that cannot record the answer answers 503, never a decision'
   assert.equal((await post(base, tokenFor(w, env2))).status, 200);
 });
 
+test('RED — only the relay\'s definite refusal is final: every answer without a verdict blocks, records nothing, and the resend is decided', async () => {
+  const w = world(); const b = directoryBackend();
+  const noVerdicts: Array<[string, number, unknown]> = [
+    ['400 about the request', 400, { valid: false, error: 'challenge_envelope is malformed' }],
+    ['401', 401, { valid: false, error: 'unauthorized' }],
+    ['403', 403, { valid: false, reason: 'forbidden' }],
+    ['404', 404, { error: 'not found' }],
+    ['409', 409, { valid: false, reason: 'conflict' }],
+    ['500 with a reason', 500, { valid: false, reason: 'internal' }],
+    ['200 without a reason', 200, { valid: false }],
+    ['200 with an empty reason', 200, { valid: false, reason: '' }],
+    ['200 without valid', 200, { reason: 'x' }],
+    ['201 valid', 201, { valid: true }],
+    ['200 not JSON', 200, 'not json'],
+  ];
+  let current: [number, unknown] = [200, {}];
+  let good = false;
+  const relay = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (good) return fakeRelayFetch((body) => ({ json: relayShapedAnswer(body.token as string) }))(input, init);
+    const [status, body] = current;
+    return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const gate = await gateOver(w, b, { relayVerify: true, fetchFn: relay });
+  const env = await gate.issueChallenge(policy);
+  const token = tokenFor(w, env);
+  for (const [label, status, body] of noVerdicts) {
+    current = [status, body];
+    const d = await gate.decide(policy, token);
+    assert.equal(d.decision, 'block', label);
+    assert.deepEqual(d.reasons, [`relay verify: the relay gave no verdict (HTTP ${status})`], label);
+    assert.equal((await gate.challengeStatus(policy, env.challenge))?.state, 'waiting', label);
+    assert.equal(await gate.priorAnswer(policy, token), null, label);
+  }
+  good = true;
+  assert.equal((await gate.decide(policy, token)).decision, 'allow');
+});
+
 test('an unreadable state store answers 503 and admits nothing; RED: the same requests with the store back answer normally', async () => {
   const w = world(); const fake = new FakeGcs(); const b = gcsBackend(fake);
   const gate = await gateOver(w, b);
@@ -281,7 +318,7 @@ test('directory store: several processes claim one answer — exactly one wins, 
     import { createDirectoryGateStateStore } from ${JSON.stringify(module)};
     const store = createDirectoryGateStateStore(process.argv[1]);
     const me = process.argv[2];
-    const r = await store.claimAnswer('n'.repeat(64), { v: 1, nonce: 'n'.repeat(64), token_sha256: 'sha256:' + me.repeat(64).slice(0, 64), answered_at: 1, forget_after: 9e9,
+    const r = await store.claimAnswer('n'.repeat(64), { v: 1, nonce: 'n'.repeat(64), token_sha256: 'sha256:' + me.repeat(64).slice(0, 64), policy_sha256: 'sha256:' + '0'.repeat(64), answered_at: 1, forget_after: 9e9,
       decision: { decision: 'allow', policy: 'p', reasons: [me] } });
     console.log(JSON.stringify({ me, first: r.first, winner: r.answer.decision.reasons[0] }));`;
   const run = promisify(execFile);
@@ -292,7 +329,7 @@ test('directory store: several processes claim one answer — exactly one wins, 
   const winner = results.find((r) => r.first)?.me;
   assert.ok(results.every((r) => r.winner === winner));
   // RED: a claim on a different nonce is its own first writer.
-  const other = await createDirectoryGateStateStore(dir).claimAnswer('m'.repeat(64), { v: 1, nonce: 'm'.repeat(64), token_sha256: `sha256:${'0'.repeat(64)}`, answered_at: 1, forget_after: 9e9,
+  const other = await createDirectoryGateStateStore(dir).claimAnswer('m'.repeat(64), { v: 1, nonce: 'm'.repeat(64), token_sha256: `sha256:${'0'.repeat(64)}`, policy_sha256: `sha256:${'0'.repeat(64)}`, answered_at: 1, forget_after: 9e9,
     decision: { decision: 'block', policy: 'p', reasons: ['x'] } as unknown as Decision } satisfies StoredAnswer);
   assert.equal(other.first, true);
 });

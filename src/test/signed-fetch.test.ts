@@ -26,7 +26,8 @@ import { StandingFeedSubscriber, createMemoryFeedCursorStore } from '../standing
 import { FeedFixture } from '../illustrative/feed-fixture.js';
 import { DOMAIN, forgeReputationToken, makeIssuer, makePresenter, type Issuer, type Presenter } from '../illustrative/forge.js';
 import { establishedPresenter, freshPresenter, ILLUSTRATIVE_NOW as NOW } from '../illustrative/presenters.js';
-import type { Decision, EnforcementMode } from '../types.js';
+import type { Decision, EnforcementMode, GatePolicy } from '../types.js';
+import { createMemoryGateStateStore } from '../state-store.js';
 import { authorizeRequest } from '../challenge-response.js';
 import { forgeApprovalReceipt } from '../illustrative/approval-fixture.js';
 import { fakeRelayFetch } from '../illustrative/forge.js';
@@ -326,4 +327,44 @@ test('an early refusal recorded at the return address stands at the resource too
   assert.equal(other.status, 403);
   assert.ok(((await other.json()) as Decision).reasons.includes('challenge: already answered'));
   assert.equal(r.counts.decides, 2);
+});
+
+test('RED — a recorded decision is reused only under the policy as it now stands: a restart with a tightened rule decides afresh', async () => {
+  const issuer = makeIssuer(); const key = generateGateKey('k1');
+  const state = createMemoryGateStateStore(); const seen = createMemorySeenStore();
+  const restart = (): Promise<Gate> => Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW,
+    stateStore: state, seenStore: seen, sessions: new SessionRegistry({ requireFeed: false }) });
+  const optedOut: GatePolicy = { ...policy, sessionContent: 'off' };
+  const first = await restart();
+  const rk = generateRequestKey();
+  const env = await first.issueChallenge(optedOut);
+  const token = forgeReputationToken({ issuer, presenter: makePresenter(), nowSeconds: NOW, facts: GOOD,
+    challenge: { audience: env.audience, challenge: env.challenge, expiresAt: env.expiresAt as number, predicates: env.predicates ?? [], requester: { type: 'domain', id: DOMAIN } },
+    extraPayload: { request_key_thumbprint: rk.thumbprint, standing_handle: HANDLE, device: DEVICE, session_content: 'tainted' } });
+  assert.equal((await first.decide(optedOut, token)).decision, 'allow', 'the opted-out policy admits a tainted session');
+  const url = new URL(RESOURCE);
+  const signedReq = (): { method: string; authority: string; path: string; headers: Record<string, string> } => {
+    const req = { method: 'GET', authority: url.host, path: url.pathname, headers: { 'provian-presentation': token, 'provian-request-key': Buffer.from(JSON.stringify(rk.publicJwk)).toString('base64url') } };
+    return { ...req, headers: signRequest(req, rk, { created: NOW }) };
+  };
+  const nonces = createMemorySeenStore();
+  // The same policy after a restart: reused (and the two instances agree on its fingerprint).
+  const same = await restart();
+  assert.equal(same.policyFingerprint(optedOut), first.policyFingerprint(optedOut));
+  const reused = await authorizeRequest(same, optedOut, signedReq(), { nonceStore: nonces });
+  assert.ok(reused.outcome === 'admit' && reused.via === 'presentation', JSON.stringify(reused));
+  // RED: each change to the policy since the decision is a different fingerprint, and the retry is refused.
+  const changes: Array<[string, GatePolicy]> = [
+    ['the session-content opt-out removed', policy],
+    ['a predicate tightened', { ...optedOut, predicates: optedOut.predicates.map((p, i) => (i === 0 ? { ...p, threshold: (p.threshold ?? 0) + 1 } : p)) }],
+    ['the standing rule changed', { ...optedOut, standing: () => ['a new rule objects'] }],
+    ['the step-up scope narrowed', { ...optedOut, stepUpScope: 'read_only' }],
+  ];
+  for (const [label, changed] of changes) {
+    const g = await restart();
+    assert.notEqual(g.policyFingerprint(changed), first.policyFingerprint(optedOut), label);
+    assert.equal(await g.recordedDecision(changed, token), null, label);
+    const r = await authorizeRequest(g, changed, signedReq(), { nonceStore: nonces });
+    assert.ok(r.outcome === 'respond' && r.response.status === 403, `${label}: ${JSON.stringify(r)}`);
+  }
 });

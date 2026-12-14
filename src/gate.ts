@@ -68,6 +68,7 @@ import {
 } from '@provian/agent-sdk';
 import type { AnsweredPredicate, Decision, EnforcementMode, GateKey, GatePolicy, Predicate, StepUpRequirement, VerificationRecord, VerifiedView } from './types.js';
 import { EARN_RECORD_LINK } from './types.js';
+import { sha256Tagged } from './canonical.js';
 import { adverseStandingOf, describePredicate, samePredicate, samePredicateSet, sameDisclosureSet } from './policy.js';
 import { issueGateChallenge, parseGateChallenge, verifyGateChallenge, type ChallengeRequire, type GateChallengeEnvelope } from './challenge-require.js';
 import { extensionsOf } from './presentation-extensions.js';
@@ -357,7 +358,29 @@ export class Gate {
     const exp = presentationExpiry(token);
     // Expired exactly when the SDK verifier would call it expired: exp <= now - skew.
     if (exp === null || this.now() >= exp + CLOCK_SKEW_SECONDS) return null;
-    return this.priorAnswer(policy, token);
+    const nonce = nonceOf(token);
+    if (nonce === null) return null;
+    const a = await this.state.getAnswer(nonce, this.now());
+    if (!a || a.decision.policy !== policy.slug || a.token_sha256 !== tokenSha256(token)) return null;
+    // Decided under the policy exactly as it now stands (rules, settings and mode), or not reused.
+    return a.policy_sha256 === this.policyFingerprint(policy) ? a.decision : null;
+  }
+
+  /**
+   * The policy as it stands for a decision: its questions, named disclosures, settings, the code of
+   * its rules, its action class's current mode and this gate. A recorded decision is reused only under
+   * the same fingerprint: after a restart with a tightened predicate, a removed opt-out or changed
+   * rule code, or after a mode change, the same token is decided afresh (and, already used, refused).
+   */
+  policyFingerprint(policy: GatePolicy): string {
+    const code = (f: unknown): string | null => (typeof f === 'function' ? f.toString() : null);
+    return sha256Tagged({
+      v: 1, gate: this.domain, slug: policy.slug, action: policy.action, predicates: policy.predicates, disclosures: policy.disclosures ?? [],
+      session_content: policy.sessionContent ?? 'step_up', require_device_binding: policy.requireDeviceBinding === true,
+      action_class: actionClassOf(policy), step_up_scope: policy.stepUpScope ?? null, step_up_approvers: policy.stepUpApprovers ?? null,
+      mode: this.modeOf(policy),
+      rules: { standing: code(policy.standing), disclosed: code(policy.disclosed), step_up: code(policy.stepUp), step_up_action: code(policy.stepUpAction) },
+    });
   }
 
   /**
@@ -470,7 +493,7 @@ export class Gate {
     const live = envelope;
     const early = (reasons: readonly string[], verification: VerificationRecord | null): Promise<Decision> => {
       const d = this.block(policy, reasons, null, [], null, verification);
-      return issued ? this.recordEarlyAnswer(token, issued, live, now, d) : Promise.resolve(d);
+      return issued ? this.recordEarlyAnswer(policy, token, issued, live, now, d) : Promise.resolve(d);
     };
 
     // The envelope must ask exactly this policy's questions (a token for another policy's challenge
@@ -490,12 +513,13 @@ export class Gate {
       relayStatus = r.status;
       relay = r.body;
       if (r.status === 'unreachable') {
-        // Nothing was claimed and nothing is recorded: the presenter can send the same token again.
-        return this.block(policy, ['relay verify: the relay could not be reached'], null, [], null, { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' });
+        // No verdict: nothing was claimed and nothing is recorded; the presenter can send the same token again.
+        const why = r.httpStatus === null ? 'the relay could not be reached' : `the relay gave no verdict (HTTP ${r.httpStatus})`;
+        return this.block(policy, [`relay verify: ${why}`], null, [], null, { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' });
       }
       if (r.status !== 'valid') {
-        const detail = typeof relay?.reason === 'string' ? relay.reason : typeof relay?.error === 'string' ? relay.error : 'refused';
-        return early([`relay verify: ${detail}`], { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' });
+        // The relay's definite refusal of this token (HTTP 200, valid: false, a reason).
+        return early([`relay verify: ${typeof relay?.reason === 'string' ? relay.reason : 'refused'}`], { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' });
       }
     }
 
@@ -597,7 +621,7 @@ export class Gate {
     // presentation id is separately one-shot in the seen-store).
     if (issued) {
       const claimed = await this.state.claimAnswer(issued.envelope.challenge, {
-        v: 1, nonce: issued.envelope.challenge, token_sha256: tokenSha256(token), decision, answered_at: now, forget_after: issued.forget_after,
+        v: 1, nonce: issued.envelope.challenge, token_sha256: tokenSha256(token), policy_sha256: this.policyFingerprint(policy), decision, answered_at: now, forget_after: issued.forget_after,
       });
       if (!claimed.first) return this.block(policy, ['challenge: already answered'], null, [], null, null);
     }
@@ -622,10 +646,10 @@ export class Gate {
    * be reached, or a local refusal listed outside RECORDED_LOCAL_REASONS) and a replay of an
    * already-accepted presentation are never recorded here.
    */
-  private async recordEarlyAnswer(token: string, issued: StoredChallenge, envelope: GateChallengeEnvelope, now: number, decision: Decision): Promise<Decision> {
+  private async recordEarlyAnswer(policy: GatePolicy, token: string, issued: StoredChallenge, envelope: GateChallengeEnvelope, now: number, decision: Decision): Promise<Decision> {
     if (!(await this.answersChallenge(token, envelope))) return decision;
     await this.state.claimAnswer(issued.envelope.challenge, {
-      v: 1, nonce: issued.envelope.challenge, token_sha256: tokenSha256(token), decision, answered_at: now, forget_after: issued.forget_after,
+      v: 1, nonce: issued.envelope.challenge, token_sha256: tokenSha256(token), policy_sha256: this.policyFingerprint(policy), decision, answered_at: now, forget_after: issued.forget_after,
     });
     return decision;
   }
@@ -715,7 +739,13 @@ export class Gate {
   }
 
   /** `POST <relay>/v1/present/verify { token, challenge_envelope }` — the exact body, visible. */
-  private async relayVerifyToken(token: string, envelope: ChallengeEnvelope): Promise<{ status: 'valid' | 'invalid' | 'unreachable'; body: RelayVerifyResponse | null }> {
+  /**
+   * The relay's verdict. Only two answers are verdicts: HTTP 200 with `valid: true`, and HTTP 200 with
+   * `valid: false` and a `reason` — the relay's definite refusal of the token. Anything else (no
+   * answer, 5xx, 429, 408, a 4xx about the request, a body without a verdict) is no verdict: the gate
+   * blocks, records nothing, and the presenter can send the same token again.
+   */
+  private async relayVerifyToken(token: string, envelope: ChallengeEnvelope): Promise<{ status: 'valid' | 'invalid' | 'unreachable'; body: RelayVerifyResponse | null; httpStatus: number | null }> {
     let res: Response;
     try {
       res = await this.fetchFn(`${this.relayUrl}/v1/present/verify`, {
@@ -724,14 +754,15 @@ export class Gate {
         body: JSON.stringify({ token, challenge_envelope: envelope }),
       });
     } catch {
-      return { status: 'unreachable', body: null };
+      return { status: 'unreachable', body: null, httpStatus: null };
     }
     let body: RelayVerifyResponse | null = null;
     try { body = (await res.json()) as RelayVerifyResponse; } catch { body = null; }
-    // A relay that is down, overloaded or rate limiting has not answered: a transient failure the
-    // presenter fixes by sending the same token again (it is never recorded as the challenge's answer).
-    if (res.status >= 500 || res.status === 429 || res.status === 408 || body === null) return { status: 'unreachable', body };
-    return { status: body.valid === true ? 'valid' : 'invalid', body };
+    if (res.status === 200 && body !== null && typeof body === 'object') {
+      if (body.valid === true) return { status: 'valid', body, httpStatus: 200 };
+      if (body.valid === false && typeof body.reason === 'string' && body.reason.length > 0) return { status: 'invalid', body, httpStatus: 200 };
+    }
+    return { status: 'unreachable', body, httpStatus: res.status };
   }
 
   /** The SDK's local verifier, with this gate's expectations folded in from the envelope it issued. */

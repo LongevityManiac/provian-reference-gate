@@ -124,15 +124,18 @@ async function stepUpActionFor(policy: GatePolicy, sessionContent: 'tainted' | '
 
 /** The checks the relay applies to fields, as encoded here: scalars, limits, keys. */
 function assertCarriable(a: GateAction, label: string): void {
+  // The relay's limits as literals (Provian's relay, core/pe/gate-action.ts parseGateAction), never
+  // this module's own constants: at most 32 fields, keys [A-Za-z0-9_.-]{1,64}, strings of at most 512
+  // UTF-16 units, finite numbers, booleans; text of at most 2000.
   const entries = Object.entries(a.fields);
-  assert.ok(entries.length > 0 && entries.length <= GATE_ACTION_FIELDS_MAX, `${label}: ${entries.length} fields`);
+  assert.ok(entries.length > 0 && entries.length <= 32, `${label}: ${entries.length} fields`);
   for (const [k, v] of entries) {
-    assert.ok(GATE_ACTION_FIELD_KEY_RE.test(k), `${label}: key ${k}`);
+    assert.ok(/^[A-Za-z0-9_.-]{1,64}$/.test(k) && !['__proto__', 'constructor', 'prototype'].includes(k), `${label}: key ${k}`);
     assert.ok(typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)), `${label}: ${k} is ${JSON.stringify(v)}`);
-    if (typeof v === 'string') assert.ok(v.length <= GATE_ACTION_FIELD_STRING_MAX, `${label}: ${k} is ${v.length} long`);
+    if (typeof v === 'string') assert.ok(v.length <= 512, `${label}: ${k} is ${v.length} long`);
   }
   assert.equal(gateActionFieldsRefusal(a.fields), null, label);
-  assert.ok(a.text.length <= GATE_ACTION_TEXT_MAX, `${label}: text ${a.text.length}`);
+  assert.ok(a.text.length <= 2000, `${label}: text ${a.text.length}`);
 }
 
 test('the default session-content step-up action holds only fields the relay carries (the objections as one string)', async () => {
@@ -160,12 +163,19 @@ test('the default session-content step-up action holds only fields the relay car
   const long = await stepUpActionFor(noisy, 'tainted');
   assert.ok(long);
   assertCarriable(long, 'noisy');
-  assert.equal((long.fields.objections as string).length, GATE_ACTION_FIELD_STRING_MAX);
+  assert.equal((long.fields.objections as string).length, 512);
   assert.ok((long.fields.objections as string).endsWith('…'));
-  assert.equal(long.text.length, GATE_ACTION_TEXT_MAX);
+  assert.equal(long.text.length, 2000);
 });
 
-test('RED — buildGateAction refuses any field the relay would refuse; the limits themselves pass', () => {
+test('the relay\'s limits, pinned as literals (core/pe/gate-action.ts in Provian\'s relay)', () => {
+  assert.equal(GATE_ACTION_FIELDS_MAX, 32);
+  assert.equal(GATE_ACTION_FIELD_STRING_MAX, 512);
+  assert.equal(GATE_ACTION_TEXT_MAX, 2000);
+  assert.equal(GATE_ACTION_FIELD_KEY_RE.source, '^[A-Za-z0-9_.-]{1,64}$');
+});
+
+test('RED — buildGateAction refuses anything the relay would refuse; the exact limits pass', () => {
   const base = { gate: DOMAIN, key: KEY, action_class: 'payment-rail', text: 'Release the payment', agent: AGENT, nowSeconds: NOW };
   const refused: Array<[string, Record<string, unknown>]> = [
     ['an array', { objections: ['a', 'b'] }],
@@ -173,32 +183,51 @@ test('RED — buildGateAction refuses any field the relay would refuse; the limi
     ['null', { amount: null }],
     ['NaN', { amount: Number.NaN }],
     ['Infinity', { amount: Number.POSITIVE_INFINITY }],
-    ['a string one over the limit', { note: 'x'.repeat(GATE_ACTION_FIELD_STRING_MAX + 1) }],
-    ['one field too many', Object.fromEntries(Array.from({ length: GATE_ACTION_FIELDS_MAX + 1 }, (_, i) => [`f${i}`, i]))],
+    ['a 513-character string', { note: 'x'.repeat(513) }],
+    ['33 fields', Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`f${i}`, i]))],
     ['a key with a space', { 'bad key': 1 }],
-    ['a key one over 64', { ['k'.repeat(65)]: 1 }],
+    ['a 65-character key', { ['k'.repeat(65)]: 1 }],
     ['an empty key', { '': 1 }],
     ['__proto__', JSON.parse('{"__proto__": 1}') as Record<string, unknown>],
     ['constructor', { constructor: 1 }],
+    ['prototype', { prototype: 1 }],
   ];
   for (const [label, fields] of refused) {
     assert.ok(Object.keys(fields).length > 0, `${label}: the violating key is really there`);
     assert.throws(() => buildGateAction({ ...base, fields }), /gate action fields refused/, label);
   }
-  // The boundaries are allowed.
+  // The exact limits pass: 32 fields, a 512-character string, a 64-character key.
   const edge = buildGateAction({ ...base, fields: {
-    ...Object.fromEntries(Array.from({ length: GATE_ACTION_FIELDS_MAX - 3 }, (_, i) => [`f${i}`, i])),
-    note: 'x'.repeat(GATE_ACTION_FIELD_STRING_MAX), ['k'.repeat(64)]: true, 'a.b_c-d': -1.5,
+    ...Object.fromEntries(Array.from({ length: 29 }, (_, i) => [`f${i}`, i])),
+    note: 'x'.repeat(512), ['k'.repeat(64)]: true, 'a.b_c-d': -1.5,
   } });
-  assert.equal(Object.keys(edge.fields).length, GATE_ACTION_FIELDS_MAX);
+  assert.equal(Object.keys(edge.fields).length, 32);
   // A verifier refuses an action whose fields were swapped for an array after signing.
   const tampered = { ...edge, fields: { ...edge.fields, note: ['x'] } } as unknown as GateAction;
   assert.deepEqual(verifyGateAction(tampered, GATE, NOW), { ok: false, reason: 'gate_action_malformed' });
-  // The rest of the relay's structure: text length, action class, approvers.
-  assert.throws(() => buildGateAction({ ...base, fields: {}, text: 'x'.repeat(GATE_ACTION_TEXT_MAX + 1) }), /not well-formed/);
-  assert.ok(buildGateAction({ ...base, fields: {}, text: 'x'.repeat(GATE_ACTION_TEXT_MAX) }));
-  assert.throws(() => buildGateAction({ ...base, fields: {}, action_class: 'Payments' }), /not well-formed/);
-  assert.throws(() => buildGateAction({ ...base, fields: {}, approvers: { required: 1, from: ['linked_human', 'wallet:a', 'wallet:b', 'wallet:c', 'wallet:d'] } }), /not well-formed/);
-  assert.throws(() => buildGateAction({ ...base, fields: {}, approvers: { required: 2, from: ['linked_human'] } }), /not well-formed/);
+  // The rest of the relay's structure, at its literal limits.
+  const malformed = /not well-formed/;
+  assert.throws(() => buildGateAction({ ...base, fields: {}, text: 'x'.repeat(2001) }), malformed);
+  assert.ok(buildGateAction({ ...base, fields: {}, text: 'x'.repeat(2000) }));
+  assert.throws(() => buildGateAction({ ...base, fields: {}, action_class: 'Payments' }), malformed);
+  assert.throws(() => buildGateAction({ ...base, fields: {}, approvers: { required: 1, from: ['linked_human', 'wallet:a', 'wallet:b', 'wallet:c', 'wallet:d'] } }), malformed);
+  assert.throws(() => buildGateAction({ ...base, fields: {}, approvers: { required: 2, from: ['linked_human'] } }), malformed);
   assert.ok(buildGateAction({ ...base, fields: {}, approvers: { required: 2, from: ['linked_human', 'wallet:a'] } }));
+  // Key id: at most 128 of [A-Za-z0-9_.:-].
+  assert.throws(() => buildGateAction({ ...base, fields: {}, key: { ...KEY, kid: 'k 1' } }), malformed);
+  assert.throws(() => buildGateAction({ ...base, fields: {}, key: { ...KEY, kid: 'k'.repeat(129) } }), malformed);
+  assert.ok(buildGateAction({ ...base, fields: {}, key: { ...KEY, kid: `k.1:${'a'.repeat(124)}` } }));
+  // Wallet id: at most 128 of [A-Za-z0-9_-].
+  assert.throws(() => buildGateAction({ ...base, fields: {}, agent: { ...AGENT, wallet_id: 'wallet aw' } }), malformed);
+  assert.throws(() => buildGateAction({ ...base, fields: {}, agent: { ...AGENT, wallet_id: 'wallet.aw' } }), malformed);
+  assert.throws(() => buildGateAction({ ...base, fields: {}, agent: { ...AGENT, wallet_id: 'w'.repeat(129) } }), malformed);
+  assert.ok(buildGateAction({ ...base, fields: {}, agent: { ...AGENT, wallet_id: 'w'.repeat(128) } }));
+  // The gate: a lowercase DNS hostname.
+  assert.throws(() => buildGateAction({ ...base, fields: {}, gate: 'Gate.Example.com' }), malformed);
+  assert.throws(() => buildGateAction({ ...base, fields: {}, gate: 'localhost' }), malformed);
+  // The window: safe integers, iat above zero.
+  for (const nowSeconds of [0, -5, 1.5, 2 ** 53]) {
+    assert.throws(() => buildGateAction({ ...base, fields: {}, nowSeconds }), malformed, String(nowSeconds));
+  }
+  assert.ok(buildGateAction({ ...base, fields: {}, nowSeconds: 1 }));
 });

@@ -43,7 +43,9 @@ export type ApproverSource = 'linked_human' | `wallet:${string}`;
 
 /**
  * What an action's `fields` may hold — the rules the relay applies when an agent carries the action
- * for approval, so a gate never signs an action the relay refuses (`bad_fields`): at most 32 keys;
+ * for approval (Provian's `parseGateAction`, in the relay's core/pe/gate-action.ts; the values below
+ * equal its GATE_ACTION_FIELDS_MAX, GATE_ACTION_FIELD_STRING_MAX, FIELD_KEY_RE and FORBIDDEN_KEYS and
+ * are pinned as literals in this repo's tests), so a gate never signs an action the relay refuses (`bad_fields`): at most 32 keys;
  * each key 1–64 characters of letters, digits, `_`, `.` or `-` (and never `__proto__`, `constructor`
  * or `prototype`); each value a string of at most 512 characters (UTF-16 code units), a finite
  * number, or a boolean. No arrays, objects or null.
@@ -80,6 +82,8 @@ export function gateActionFieldsRefusal(fields: unknown): string | null {
 export const GATE_ACTION_TEXT_MAX = 2000;
 export const GATE_ACTION_APPROVERS_MAX = 4;
 const ACTION_CLASS_RE = /^[a-z0-9][a-z0-9_.:-]{0,63}$/;
+/** The gate's domain as the relay reads it: a lowercase DNS hostname. */
+const DOMAIN_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const KID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const WALLET_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -170,7 +174,7 @@ export type GateActionRefusal =
 function actionStructure(a: unknown): GateActionRefusal | null {
   if (!isRecord(a)) return 'gate_action_malformed';
   if (a.v !== 1 || a.kind !== GATE_ACTION_KIND) return 'gate_action_malformed';
-  if (typeof a.gate !== 'string' || typeof a.kid !== 'string' || !KID_RE.test(a.kid) || typeof a.action_class !== 'string' || !ACTION_CLASS_RE.test(a.action_class)) return 'gate_action_malformed';
+  if (typeof a.gate !== 'string' || !DOMAIN_RE.test(a.gate) || typeof a.kid !== 'string' || !KID_RE.test(a.kid) || typeof a.action_class !== 'string' || !ACTION_CLASS_RE.test(a.action_class)) return 'gate_action_malformed';
   if (typeof a.text !== 'string' || a.text.trim().length === 0 || a.text.length > GATE_ACTION_TEXT_MAX) return 'gate_action_malformed';
   if (gateActionFieldsRefusal(a.fields) !== null) return 'gate_action_malformed';
   const agent = a.agent;
@@ -180,7 +184,8 @@ function actionStructure(a: unknown): GateActionRefusal | null {
     ap.from.length > GATE_ACTION_APPROVERS_MAX || ap.from.length < ap.required) return 'gate_action_malformed';
   if (!ap.from.every((x) => typeof x === 'string' && APPROVER_RE.test(x)) || new Set(ap.from).size !== ap.from.length) return 'gate_action_malformed';
   if (typeof a.nonce !== 'string' || !/^[0-9a-f]{32,128}$/.test(a.nonce)) return 'gate_action_malformed';
-  if (!Number.isInteger(a.iat) || !Number.isInteger(a.exp) || (a.exp as number) <= (a.iat as number) || (a.exp as number) - (a.iat as number) > GATE_ACTION_MAX_TTL_SECONDS) return 'gate_action_malformed';
+  if (!Number.isSafeInteger(a.iat) || !Number.isSafeInteger(a.exp) || (a.iat as number) <= 0 || (a.exp as number) <= (a.iat as number) ||
+    (a.exp as number) - (a.iat as number) > GATE_ACTION_MAX_TTL_SECONDS) return 'gate_action_malformed';
   return null;
 }
 

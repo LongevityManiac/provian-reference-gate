@@ -52,6 +52,8 @@ export interface StoredAnswer {
   readonly nonce: string;
   /** The token's identity (`tokenSha256`: SHA-256 of its compact form). The token itself is not kept here. */
   readonly token_sha256: string;
+  /** The policy as it stood when the decision was made (`Gate.policyFingerprint`): reused only on a match. */
+  readonly policy_sha256: string;
   readonly decision: Decision;
   readonly answered_at: number;
   readonly forget_after: number;
@@ -95,11 +97,12 @@ function asStoredChallenge(raw: unknown, nonce: string): StoredChallenge {
 
 function asStoredAnswer(raw: unknown, nonce: string): StoredAnswer {
   if (!isRecord(raw) || raw.v !== 1 || raw.nonce !== nonce || typeof raw.token_sha256 !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(raw.token_sha256) ||
+    typeof raw.policy_sha256 !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(raw.policy_sha256) ||
     typeof raw.answered_at !== 'number' || typeof raw.forget_after !== 'number' || !isRecord(raw.decision) ||
     (raw.decision.decision !== 'allow' && raw.decision.decision !== 'block') || typeof raw.decision.policy !== 'string' || !Array.isArray(raw.decision.reasons)) {
     throw new GateStateError('a stored answer is malformed');
   }
-  return { v: 1, nonce, token_sha256: raw.token_sha256, decision: raw.decision as unknown as Decision, answered_at: raw.answered_at, forget_after: raw.forget_after };
+  return { v: 1, nonce, token_sha256: raw.token_sha256, policy_sha256: raw.policy_sha256, decision: raw.decision as unknown as Decision, answered_at: raw.answered_at, forget_after: raw.forget_after };
 }
 
 // ── One process ──────────────────────────────────────────────────────────────
