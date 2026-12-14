@@ -184,7 +184,13 @@ A policy's own `stepUp` objections are added to the rule's.
 ## Gate-written approvals
 
 `buildGateAction({ gate, key, action_class, text, fields, agent, approvers?, nowSeconds })` writes
-and signs the action:
+and signs the action. It throws on anything the relay would refuse when the agent carries the action
+for approval, so a gate never signs an action that cannot reach an approver: `fields` hold at most 32
+keys (1–64 characters of letters, digits, `_`, `.` or `-`; never `__proto__`, `constructor` or
+`prototype`), and every value is a string of at most 512 characters, a finite number or a boolean —
+no arrays, objects or null (`gateActionFieldsRefusal(fields)` names the first problem); `text` is at
+most 2000 characters; `action_class` is lowercase letters, digits and `_.:-`; one to four approvers,
+at least `required`. `clipText` / `fieldString` cut a long string to fit.
 
 ```
 { v: 1, kind: 'provian-gate-action', gate, kid, action_class, text, fields, agent: { wallet_id, address },
@@ -279,7 +285,8 @@ standing feed carries `outcome_withdrawn`. Favorable outcomes are not withdrawn.
 
 `capabilityExamplePolicies()` returns the seven capability examples and `allExamplePolicies()` the
 five worked examples with them. A policy can write the action a step-up asks a person to approve
-(`stepUpAction(view, reasons) → { text, fields }`; the gate adds `policy` and `scope`) and name who
+(`stepUpAction(view, reasons) → { text, fields }`; the gate adds `policy` and `scope`, so at most 30
+fields of your own, each a string, number or boolean as above) and name who
 approves (`stepUpApprovers: { required: 1 | 2, from }`); `gateWrittenApproval(payment)` uses both.
 
 `npm run contrast` runs every example on both fixture presenters. A capability example's entry in

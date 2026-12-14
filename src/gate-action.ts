@@ -41,6 +41,62 @@ export const GATE_ACTION_MAX_TTL_SECONDS = 7 * 24 * 3600;
 
 export type ApproverSource = 'linked_human' | `wallet:${string}`;
 
+/**
+ * What an action's `fields` may hold — the rules the relay applies when an agent carries the action
+ * for approval, so a gate never signs an action the relay refuses (`bad_fields`): at most 32 keys;
+ * each key 1–64 characters of letters, digits, `_`, `.` or `-` (and never `__proto__`, `constructor`
+ * or `prototype`); each value a string of at most 512 characters (UTF-16 code units), a finite
+ * number, or a boolean. No arrays, objects or null.
+ */
+export type GateActionFieldValue = string | number | boolean;
+export const GATE_ACTION_FIELDS_MAX = 32;
+export const GATE_ACTION_FIELD_STRING_MAX = 512;
+export const GATE_ACTION_FIELD_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const FORBIDDEN_FIELD_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Why `fields` break the rules above, or null when they keep them. */
+export function gateActionFieldsRefusal(fields: unknown): string | null {
+  if (!isRecord(fields)) return 'fields must be an object';
+  const keys = Object.keys(fields);
+  if (keys.length > GATE_ACTION_FIELDS_MAX) return `at most ${GATE_ACTION_FIELDS_MAX} fields`;
+  for (const key of keys) {
+    if (!GATE_ACTION_FIELD_KEY_RE.test(key) || FORBIDDEN_FIELD_KEYS.has(key)) return `field key ${JSON.stringify(key.slice(0, 80))} is not allowed`;
+    const value: unknown = fields[key];
+    if (typeof value === 'string') {
+      if (value.length > GATE_ACTION_FIELD_STRING_MAX) return `field ${key} is longer than ${GATE_ACTION_FIELD_STRING_MAX} characters`;
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return `field ${key} is not a finite number`;
+    } else if (typeof value !== 'boolean') {
+      return `field ${key} must be a string, number or boolean`;
+    }
+  }
+  return null;
+}
+
+/** The rest of what the relay checks in an action the agent carries: text of at most 2000
+ *  characters, an action class of lowercase letters, digits and `_.:-` (starting with a letter or
+ *  digit, at most 64), a key id of at most 128 `[A-Za-z0-9_.:-]`, a wallet id of at most 128
+ *  `[A-Za-z0-9_-]`, and one to four approvers, no fewer than `required`. */
+export const GATE_ACTION_TEXT_MAX = 2000;
+export const GATE_ACTION_APPROVERS_MAX = 4;
+const ACTION_CLASS_RE = /^[a-z0-9][a-z0-9_.:-]{0,63}$/;
+const KID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const WALLET_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** `text` kept whole when it is at most `max` UTF-16 units, else cut (never mid-character) with an ellipsis. */
+export function clipText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let cut = text.slice(0, max - 1);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return `${cut}…`;
+}
+
+/** A string for an action field: kept whole when it fits, else cut (never mid-character) with an ellipsis. */
+export function fieldString(text: string): string {
+  return clipText(text, GATE_ACTION_FIELD_STRING_MAX);
+}
+
 export interface GateAction {
   readonly v: 1;
   readonly kind: typeof GATE_ACTION_KIND;
@@ -49,8 +105,8 @@ export interface GateAction {
   readonly action_class: string;
   /** What the approver reads, written by the gate. */
   readonly text: string;
-  /** The exact parameters the gate will execute with. */
-  readonly fields: Readonly<Record<string, unknown>>;
+  /** The exact parameters the gate will execute with (scalars only; see GateActionFieldValue). */
+  readonly fields: Readonly<Record<string, GateActionFieldValue>>;
   readonly agent: { readonly wallet_id: string; readonly address: string };
   readonly approvers: { readonly required: 1 | 2; readonly from: readonly ApproverSource[] };
   readonly nonce: string;
@@ -77,6 +133,7 @@ export interface BuildGateActionParams {
   readonly key: GateKey;
   readonly action_class: string;
   readonly text: string;
+  /** Checked at run time against the relay's rules (an action the relay would refuse is never signed). */
   readonly fields: Readonly<Record<string, unknown>>;
   readonly agent: { readonly wallet_id: string; readonly address: string };
   readonly approvers?: { readonly required: 1 | 2; readonly from: readonly ApproverSource[] };
@@ -85,14 +142,17 @@ export interface BuildGateActionParams {
   readonly ttlSeconds?: number;
 }
 
-/** Write and sign an action. Default approvers: one, the agent's linked human. */
+/** Write and sign an action. Default approvers: one, the agent's linked human. Throws on fields the
+ *  relay would refuse (see GateActionFieldValue): the gate never signs an action it cannot carry. */
 export function buildGateAction(p: BuildGateActionParams): GateAction {
+  const refused = gateActionFieldsRefusal(p.fields);
+  if (refused) throw new Error(`gate action fields refused: ${refused}`);
   const approvers = p.approvers ?? { required: 1 as const, from: ['linked_human' as const] };
   const ttl = p.ttlSeconds ?? 3600;
   if (!Number.isInteger(ttl) || ttl <= 0 || ttl > GATE_ACTION_MAX_TTL_SECONDS) throw new Error('ttlSeconds out of range');
   const unsigned: Omit<GateAction, 'sig'> = {
     v: 1, kind: GATE_ACTION_KIND, gate: p.gate, kid: p.key.kid, action_class: p.action_class, text: p.text,
-    fields: JSON.parse(canonicalJson(p.fields)) as Record<string, unknown>,
+    fields: JSON.parse(canonicalJson(p.fields)) as Record<string, GateActionFieldValue>,
     agent: { wallet_id: p.agent.wallet_id, address: p.agent.address.toLowerCase() },
     approvers: { required: approvers.required, from: [...approvers.from] },
     nonce: randomBytes(32).toString('hex'), iat: p.nowSeconds, exp: p.nowSeconds + ttl,
@@ -110,13 +170,14 @@ export type GateActionRefusal =
 function actionStructure(a: unknown): GateActionRefusal | null {
   if (!isRecord(a)) return 'gate_action_malformed';
   if (a.v !== 1 || a.kind !== GATE_ACTION_KIND) return 'gate_action_malformed';
-  if (typeof a.gate !== 'string' || typeof a.kid !== 'string' || typeof a.action_class !== 'string' || a.action_class.length === 0) return 'gate_action_malformed';
-  if (typeof a.text !== 'string' || a.text.trim().length === 0 || a.text.length > 4000) return 'gate_action_malformed';
-  if (!isRecord(a.fields)) return 'gate_action_malformed';
+  if (typeof a.gate !== 'string' || typeof a.kid !== 'string' || !KID_RE.test(a.kid) || typeof a.action_class !== 'string' || !ACTION_CLASS_RE.test(a.action_class)) return 'gate_action_malformed';
+  if (typeof a.text !== 'string' || a.text.trim().length === 0 || a.text.length > GATE_ACTION_TEXT_MAX) return 'gate_action_malformed';
+  if (gateActionFieldsRefusal(a.fields) !== null) return 'gate_action_malformed';
   const agent = a.agent;
-  if (!isRecord(agent) || typeof agent.wallet_id !== 'string' || agent.wallet_id.length === 0 || typeof agent.address !== 'string' || !ADDRESS_RE.test(agent.address)) return 'gate_action_malformed';
+  if (!isRecord(agent) || typeof agent.wallet_id !== 'string' || !WALLET_ID_RE.test(agent.wallet_id) || typeof agent.address !== 'string' || !ADDRESS_RE.test(agent.address)) return 'gate_action_malformed';
   const ap = a.approvers;
-  if (!isRecord(ap) || (ap.required !== 1 && ap.required !== 2) || !Array.isArray(ap.from) || ap.from.length === 0) return 'gate_action_malformed';
+  if (!isRecord(ap) || (ap.required !== 1 && ap.required !== 2) || !Array.isArray(ap.from) || ap.from.length === 0 ||
+    ap.from.length > GATE_ACTION_APPROVERS_MAX || ap.from.length < ap.required) return 'gate_action_malformed';
   if (!ap.from.every((x) => typeof x === 'string' && APPROVER_RE.test(x)) || new Set(ap.from).size !== ap.from.length) return 'gate_action_malformed';
   if (typeof a.nonce !== 'string' || !/^[0-9a-f]{32,128}$/.test(a.nonce)) return 'gate_action_malformed';
   if (!Number.isInteger(a.iat) || !Number.isInteger(a.exp) || (a.exp as number) <= (a.iat as number) || (a.exp as number) - (a.iat as number) > GATE_ACTION_MAX_TTL_SECONDS) return 'gate_action_malformed';

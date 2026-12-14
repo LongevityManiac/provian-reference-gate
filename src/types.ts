@@ -8,7 +8,7 @@
 import type { CanonicalDisclosureRequest, DisclosureAnswer } from '@provian/agent-sdk';
 import type { GateReport } from './report.js';
 import type { PresentationExtensions } from './presentation-extensions.js';
-import type { ApproverSource, GateAction } from './gate-action.js';
+import type { ApproverSource, GateAction, GateActionFieldValue } from './gate-action.js';
 
 /**
  * How a gate enforces one action class:
@@ -121,10 +121,12 @@ export interface GatePolicy {
   readonly stepUpScope?: string;
   /**
    * The exact action a step-up asks a person to approve, written by the gate from its own state
-   * (e.g. a payment's amount and recipient). The gate adds `policy` and `scope` to `fields`.
-   * Default: the policy's action, the presenter and the objections.
+   * (e.g. a payment's amount and recipient). The gate adds `policy` and `scope` to `fields`. Field
+   * values are strings (at most 512 characters), finite numbers or booleans, at most 30 of them
+   * besides `policy` and `scope`, keys of letters, digits, `_`, `.` or `-`: what the relay carries.
+   * Default: the policy's action, the presenter and the objections (joined into one string).
    */
-  stepUpAction?(view: VerifiedView, reasons: readonly string[]): { readonly text: string; readonly fields: Readonly<Record<string, unknown>> };
+  stepUpAction?(view: VerifiedView, reasons: readonly string[]): { readonly text: string; readonly fields: Readonly<Record<string, GateActionFieldValue>> };
   /** Who must approve a step-up (default: one, the presenter's linked human). */
   readonly stepUpApprovers?: { readonly required: 1 | 2; readonly from: readonly ApproverSource[] };
   /** Require a device-bound presentation: the challenge says so, and an unbound one is refused. */

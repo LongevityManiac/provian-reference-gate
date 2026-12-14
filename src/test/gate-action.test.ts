@@ -6,10 +6,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { createMemorySeenStore } from '@provian/agent-sdk';
-import { generateGateKey } from '../gate.js';
-import { actionSha256, buildGateAction, executeIfApproved, verifyApprovalReceipt, verifyGateAction, APPROVAL_RECEIPT_TYP, type GateAction } from '../gate-action.js';
+import { Gate, generateGateKey } from '../gate.js';
+import {
+  actionSha256, buildGateAction, executeIfApproved, gateActionFieldsRefusal, verifyApprovalReceipt, verifyGateAction, APPROVAL_RECEIPT_TYP,
+  GATE_ACTION_FIELD_KEY_RE, GATE_ACTION_FIELD_STRING_MAX, GATE_ACTION_FIELDS_MAX, GATE_ACTION_TEXT_MAX, type GateAction,
+} from '../gate-action.js';
 import { forgeApprovalReceipt } from '../illustrative/approval-fixture.js';
-import { DOMAIN, makeIssuer } from '../illustrative/forge.js';
+import { DOMAIN, forgeReputationToken, makeIssuer, makePresenter } from '../illustrative/forge.js';
+import { establishedPresenter, ILLUSTRATIVE_NOW } from '../illustrative/presenters.js';
+import { allExamplePolicies, counterpartyOnboarding } from '../examples/index.js';
+import type { GatePolicy } from '../types.js';
 import { canonicalJson, sha256Tagged } from '../canonical.js';
 
 const NOW = 1_800_000_000;
@@ -100,4 +106,99 @@ test('executeIfApproved runs only on a match, and only once', async () => {
   // RED: the gate is about to run something else — nothing runs.
   assert.deepEqual(await executeIfApproved(receipt, action(), () => ++runs, o), { executed: false, reason: 'receipt_action_mismatch' });
   assert.equal(runs, 1);
+});
+
+// ── Action fields: only what the relay carries ─────────────────────────────
+
+const BOUND_DEVICE = { bound: true, scheme: 'secure_enclave_p256', non_exportability: 'asserted', device_ref: 'devref_fields_00000001', continuity_days: 40, witnessed_share_bps: 6000, bound_via: 'registration' };
+
+async function stepUpActionFor(policy: GatePolicy, sessionContent: 'tainted' | 'unknown'): Promise<GateAction | undefined> {
+  const issuer = makeIssuer();
+  const gate = await Gate.create({ domain: DOMAIN, key: KEY, jwks: issuer.jwks, relayVerify: false, nowSeconds: () => ILLUSTRATIVE_NOW, fetchFn: async () => { throw new Error('no network'); } });
+  const env = await gate.issueChallenge(policy);
+  const token = forgeReputationToken({ issuer, presenter: makePresenter('wallet_aw_fields'), nowSeconds: ILLUSTRATIVE_NOW, facts: { ...establishedPresenter().facts },
+    challenge: { audience: env.audience, challenge: env.challenge, expiresAt: env.expiresAt as number, predicates: env.predicates ?? [], disclosures: env.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } },
+    extraPayload: { device: BOUND_DEVICE, session_content: sessionContent } });
+  return (await gate.decide(policy, token)).step_up?.action;
+}
+
+/** The checks the relay applies to fields, as encoded here: scalars, limits, keys. */
+function assertCarriable(a: GateAction, label: string): void {
+  const entries = Object.entries(a.fields);
+  assert.ok(entries.length > 0 && entries.length <= GATE_ACTION_FIELDS_MAX, `${label}: ${entries.length} fields`);
+  for (const [k, v] of entries) {
+    assert.ok(GATE_ACTION_FIELD_KEY_RE.test(k), `${label}: key ${k}`);
+    assert.ok(typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)), `${label}: ${k} is ${JSON.stringify(v)}`);
+    if (typeof v === 'string') assert.ok(v.length <= GATE_ACTION_FIELD_STRING_MAX, `${label}: ${k} is ${v.length} long`);
+  }
+  assert.equal(gateActionFieldsRefusal(a.fields), null, label);
+  assert.ok(a.text.length <= GATE_ACTION_TEXT_MAX, `${label}: text ${a.text.length}`);
+}
+
+test('the default session-content step-up action holds only fields the relay carries (the objections as one string)', async () => {
+  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'fields-default' };
+  assert.equal(policy.stepUpAction, undefined, 'no policy-written action: the default one');
+  const a = await stepUpActionFor(policy, 'tainted');
+  assert.ok(a, 'a tainted session steps up with an action');
+  assertCarriable(a, 'default');
+  assert.equal(a.fields.objections, 'session_content_tainted');
+  assert.equal(a.fields.presenter, a.agent.address);
+  assert.equal(verifyGateAction(a, { domain: DOMAIN, publicJwk: KEY.publicJwk }, ILLUSTRATIVE_NOW).ok, true);
+  // Every stock policy's step-up action, tainted and unknown alike.
+  let checked = 0;
+  for (const p of Object.values(allExamplePolicies())) {
+    for (const content of ['tainted', 'unknown'] as const) {
+      const sa = await stepUpActionFor(p, content);
+      if (!sa) continue;
+      assertCarriable(sa, `${p.slug}/${content}`);
+      checked++;
+    }
+  }
+  assert.ok(checked >= 10, `checked ${checked} stock step-up actions, not zero`);
+  // Many long objections: the field and the text are clipped inside the limits, never refused.
+  const noisy: GatePolicy = { ...policy, slug: 'fields-noisy', stepUp: () => Array.from({ length: 40 }, (_, i) => `objection ${i} ${'x'.repeat(80)}`) };
+  const long = await stepUpActionFor(noisy, 'tainted');
+  assert.ok(long);
+  assertCarriable(long, 'noisy');
+  assert.equal((long.fields.objections as string).length, GATE_ACTION_FIELD_STRING_MAX);
+  assert.ok((long.fields.objections as string).endsWith('…'));
+  assert.equal(long.text.length, GATE_ACTION_TEXT_MAX);
+});
+
+test('RED — buildGateAction refuses any field the relay would refuse; the limits themselves pass', () => {
+  const base = { gate: DOMAIN, key: KEY, action_class: 'payment-rail', text: 'Release the payment', agent: AGENT, nowSeconds: NOW };
+  const refused: Array<[string, Record<string, unknown>]> = [
+    ['an array', { objections: ['a', 'b'] }],
+    ['an object', { payment: { amount: '1' } }],
+    ['null', { amount: null }],
+    ['NaN', { amount: Number.NaN }],
+    ['Infinity', { amount: Number.POSITIVE_INFINITY }],
+    ['a string one over the limit', { note: 'x'.repeat(GATE_ACTION_FIELD_STRING_MAX + 1) }],
+    ['one field too many', Object.fromEntries(Array.from({ length: GATE_ACTION_FIELDS_MAX + 1 }, (_, i) => [`f${i}`, i]))],
+    ['a key with a space', { 'bad key': 1 }],
+    ['a key one over 64', { ['k'.repeat(65)]: 1 }],
+    ['an empty key', { '': 1 }],
+    ['__proto__', JSON.parse('{"__proto__": 1}') as Record<string, unknown>],
+    ['constructor', { constructor: 1 }],
+  ];
+  for (const [label, fields] of refused) {
+    assert.ok(Object.keys(fields).length > 0, `${label}: the violating key is really there`);
+    assert.throws(() => buildGateAction({ ...base, fields }), /gate action fields refused/, label);
+  }
+  // The boundaries are allowed.
+  const edge = buildGateAction({ ...base, fields: {
+    ...Object.fromEntries(Array.from({ length: GATE_ACTION_FIELDS_MAX - 3 }, (_, i) => [`f${i}`, i])),
+    note: 'x'.repeat(GATE_ACTION_FIELD_STRING_MAX), ['k'.repeat(64)]: true, 'a.b_c-d': -1.5,
+  } });
+  assert.equal(Object.keys(edge.fields).length, GATE_ACTION_FIELDS_MAX);
+  // A verifier refuses an action whose fields were swapped for an array after signing.
+  const tampered = { ...edge, fields: { ...edge.fields, note: ['x'] } } as unknown as GateAction;
+  assert.deepEqual(verifyGateAction(tampered, GATE, NOW), { ok: false, reason: 'gate_action_malformed' });
+  // The rest of the relay's structure: text length, action class, approvers.
+  assert.throws(() => buildGateAction({ ...base, fields: {}, text: 'x'.repeat(GATE_ACTION_TEXT_MAX + 1) }), /not well-formed/);
+  assert.ok(buildGateAction({ ...base, fields: {}, text: 'x'.repeat(GATE_ACTION_TEXT_MAX) }));
+  assert.throws(() => buildGateAction({ ...base, fields: {}, action_class: 'Payments' }), /not well-formed/);
+  assert.throws(() => buildGateAction({ ...base, fields: {}, approvers: { required: 1, from: ['linked_human', 'wallet:a', 'wallet:b', 'wallet:c', 'wallet:d'] } }), /not well-formed/);
+  assert.throws(() => buildGateAction({ ...base, fields: {}, approvers: { required: 2, from: ['linked_human'] } }), /not well-formed/);
+  assert.ok(buildGateAction({ ...base, fields: {}, approvers: { required: 2, from: ['linked_human', 'wallet:a'] } }));
 });

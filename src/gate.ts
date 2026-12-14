@@ -72,7 +72,7 @@ import { adverseStandingOf, describePredicate, samePredicate, samePredicateSet, 
 import { issueGateChallenge, parseGateChallenge, verifyGateChallenge, type ChallengeRequire, type GateChallengeEnvelope } from './challenge-require.js';
 import { extensionsOf } from './presentation-extensions.js';
 import { actionClassOf, approvalVerdictFor, evaluatePolicy, isEnforcementMode, type ApprovalVerdict } from './enforcement.js';
-import { buildGateAction, claimGateAction, type GateAction } from './gate-action.js';
+import { GATE_ACTION_TEXT_MAX, buildGateAction, claimGateAction, clipText, fieldString, type GateAction } from './gate-action.js';
 import { SessionRegistry } from './sessions.js';
 import type { DisclosureAnswer } from '@provian/agent-sdk';
 import { buildReport } from './report.js';
@@ -567,8 +567,9 @@ export class Gate {
     if (evaluation.stepUpReasons.length > 0) {
       const scope = policy.stepUpScope ?? 'step_up';
       const written = policy.stepUpAction?.(view, evaluation.stepUpReasons) ?? {
-        text: `${policy.action} at ${this.domain}, for ${view.presenterAddress}, with the narrower scope "${scope}". The presenter's record did not meet: ${evaluation.stepUpReasons.join('; ')}.`,
-        fields: { presenter: view.presenterAddress, objections: [...evaluation.stepUpReasons] },
+        text: clipText(`${policy.action} at ${this.domain}, for ${view.presenterAddress}, with the narrower scope "${scope}". The presenter's record did not meet: ${evaluation.stepUpReasons.join('; ')}.`, GATE_ACTION_TEXT_MAX),
+        // Action fields are scalars (the relay refuses anything else): the objections as one string.
+        fields: { presenter: view.presenterAddress, objections: fieldString(evaluation.stepUpReasons.join('; ')) },
       };
       const action = view.presenterWalletId ? buildGateAction({
         gate: this.domain, key: this.key, action_class: actionClassOf(policy), nowSeconds: now,
