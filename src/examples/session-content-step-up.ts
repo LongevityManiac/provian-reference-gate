@@ -7,9 +7,11 @@
  * anything unwitnessed, `unknown` when the observer had no coverage (or there is no device
  * statement at all). The reference rule, `sessionContentStepUp`: clean passes; tainted or unknown
  * steps up to a gate-written approval — a person approves the exact change before it lands.
+ *
+ * The rule is the default for every policy (a policy opts out with `sessionContent: 'off'`). This
+ * example adds only the narrower scope a step-up admits: this one change, once.
  */
 import type { GatePolicy } from '../types.js';
-import { sessionContentStepUp } from '../policy.js';
 import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
 export const sessionContentCheck: GatePolicy = {
@@ -21,5 +23,5 @@ export const sessionContentCheck: GatePolicy = {
   stepUpScope: 'apply_this_change_once',
   predicates: [...BASELINE_PREDICATES],
   standing: baselineStanding,
-  stepUp: sessionContentStepUp,
+  sessionContent: 'step_up',
 };

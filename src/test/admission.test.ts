@@ -33,10 +33,12 @@ async function setup() {
   const log = createFileAdmissionLog(dir);
   const gate = await Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false,
     fetchFn: noNetwork, nowSeconds: () => now, admissionLog: log });
-  const token = (challenge: ReturnType<Gate['issueChallenge']>, over: Partial<Parameters<typeof forgeReputationToken>[0]> = {}) => forgeReputationToken({
+  const token = (challenge: Awaited<ReturnType<Gate["issueChallenge"]>>, over: Partial<Parameters<typeof forgeReputationToken>[0]> = {}) => forgeReputationToken({
     issuer, presenter: makePresenter(), nowSeconds: NOW, facts: { ...establishedPresenter().facts },
     challenge: { audience: challenge.audience, challenge: challenge.challenge, expiresAt: challenge.expiresAt as number,
       predicates: challenge.predicates ?? [], disclosures: challenge.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } }, ...over,
+    // The presenter's observer saw a clean session (anything else steps up by default).
+    extraPayload: { session_content: 'clean', ...(over.extraPayload ?? {}) },
   });
   return { dir, key, issuer, log, gate, token, setNow: (value: number) => { now = value; } };
 }
@@ -48,7 +50,7 @@ test('service is enabled by default; one switch disables just the admission log'
 });
 
 test('ALLOW receipt: exact token, issued challenge, keys, verification, six headings, independent signature; RED edits refused', async () => {
-  const s = await setup(); const challenge = s.gate.issueChallenge(counterpartyOnboarding);
+  const s = await setup(); const challenge = await s.gate.issueChallenge(counterpartyOnboarding);
   const token = `  ${s.token(challenge)}\n`;
   const decision = await s.gate.decide(counterpartyOnboarding, token);
   assert.equal(decision.decision, 'allow', JSON.stringify(decision.reasons));
@@ -72,10 +74,10 @@ test('ALLOW receipt: exact token, issued challenge, keys, verification, six head
 });
 
 test('one receipt for every refusal: unsigned, expired, presenter mismatch, tier, predicate false, malformed', async () => {
-  const s = await setup(); const c = s.gate.issueChallenge(counterpartyOnboarding);
+  const s = await setup(); const c = await s.gate.issueChallenge(counterpartyOnboarding);
   const unsigned = JSON.parse(Buffer.from(s.token(c), 'base64url').toString('utf8')) as { provian_jws?: string };
   delete unsigned.provian_jws;
-  const cases: Array<[string, ReturnType<Gate['issueChallenge']> | undefined, RegExp]> = [
+  const cases: Array<[string, Awaited<ReturnType<Gate["issueChallenge"]>> | undefined, RegExp]> = [
     [Buffer.from(JSON.stringify(unsigned)).toString('base64url'), c, /reputation_not_signed/],
     ['not-a-token', undefined, /not a Provian presentation/],
     [Buffer.from(JSON.stringify({ tier: 'pe_fact', payload: { chal: c.challenge } })).toString('base64url'), c, /predicates_require_reputation_tier/],
@@ -85,7 +87,7 @@ test('one receipt for every refusal: unsigned, expired, presenter mismatch, tier
     const d = await s.gate.decide(counterpartyOnboarding, token, challenge ? { challenge } : {});
     assert.equal(d.decision, 'block'); assert.match(d.reasons.join(' '), reason);
   }
-  const addressed = s.gate.issueChallenge(counterpartyOnboarding, { presenter: `0x${'11'.repeat(20)}` });
+  const addressed = await s.gate.issueChallenge(counterpartyOnboarding, { presenter: `0x${'11'.repeat(20)}` });
   const mismatch = await s.gate.decide(counterpartyOnboarding, s.token(addressed));
   assert.match(mismatch.reasons.join(' '), /presenter_mismatch/);
   s.setNow(NOW + 2000);
@@ -105,7 +107,7 @@ test('one receipt for every refusal: unsigned, expired, presenter mismatch, tier
 });
 
 test('log on/off have identical decisions and persistent one-shot strength, including concurrent acceptance and service replays', async () => {
-  const s = await setup(); const c = s.gate.issueChallenge(counterpartyOnboarding); const token = s.token(c);
+  const s = await setup(); const c = await s.gate.issueChallenge(counterpartyOnboarding); const token = s.token(c);
   for (const logged of [false, true]) {
     const seenPath = path.join(temp(), 'seen.json');
     const options = { domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false, nowSeconds: () => NOW,
@@ -118,7 +120,7 @@ test('log on/off have identical decisions and persistent one-shot strength, incl
     assert.equal((await restarted.decide(counterpartyOnboarding, token, { challenge: c })).verification?.replay, 'replayed');
   }
   assert.equal(entries(s.dir).length, 7);
-  const c2 = s.gate.issueChallenge(counterpartyOnboarding); const t2 = s.token(c2);
+  const c2 = await s.gate.issueChallenge(counterpartyOnboarding); const t2 = s.token(c2);
   await s.gate.decide(counterpartyOnboarding, t2);
   for (let i = 0; i < 3; i++) {
     assert.equal((await s.gate.decide(counterpartyOnboarding, t2)).decision, 'block');
@@ -132,7 +134,7 @@ test('log write failure never returns ALLOW, never appends a fallback BLOCK, nev
   const s = await setup(); let calls = 0;
   const broken = { ...s.log, append: async () => { calls++; throw new Error('disk full'); } };
   const gate = await Gate.create({ domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false, nowSeconds: () => NOW, admissionLog: broken });
-  const c = gate.issueChallenge(counterpartyOnboarding); const token = s.token(c);
+  const c = await gate.issueChallenge(counterpartyOnboarding); const token = s.token(c);
   await assert.rejects(gate.decide(counterpartyOnboarding, token), AdmissionLogError);
   assert.equal(calls, 1);
   await assert.rejects(gate.decide(counterpartyOnboarding, token, { challenge: c }), AdmissionLogError);
@@ -145,7 +147,7 @@ test('receipt survives issuer rotation and gate restart; sensitive disclosure re
   try {
     const gate = await Gate.create({ domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false,
       nowSeconds: () => NOW, admissionLog: s.log, rpcUrl: anchor.url, fetchFn: fetch });
-    const policy = sensitiveSite(); const c = gate.issueChallenge(policy);
+    const policy = sensitiveSite(); const c = await gate.issueChallenge(policy);
     const token = s.token(c, { held: establishedPresenter().held });
     const d = await gate.decide(policy, token); assert.equal(d.decision, 'allow', JSON.stringify(d.reasons));
     assert.equal(d.verification?.onchain_checked, true); entry = entries(s.dir)[0]!;
@@ -165,7 +167,7 @@ test('RED — false anchor stays false offline; outer-proof mutation changes its
   try {
     const gate = await Gate.create({ domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false,
       nowSeconds: () => NOW, admissionLog: s.log, rpcUrl: anchor.url, fetchFn: fetch });
-    const policy = sensitiveSite(); const c = gate.issueChallenge(policy);
+    const policy = sensitiveSite(); const c = await gate.issueChallenge(policy);
     const d = await gate.decide(policy, s.token(c, { held: establishedPresenter().held }));
     assert.equal(d.decision, 'block'); assert.deepEqual(d.reasons, ['local verify: disclosure_record_invalid']);
     entry = entries(s.dir)[0]!;
@@ -185,10 +187,10 @@ test('relay refusals and unexpected policy errors each produce one receipt, with
   const gate = await Gate.create({ domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: true,
     nowSeconds: () => NOW, admissionLog: s.log,
     fetchFn: fakeRelayFetch(() => ({ json: { valid: false, reason: 'refused', undisclosed_secret: 'MUST-NOT-LOG' } })) });
-  const c = gate.issueChallenge(counterpartyOnboarding);
+  const c = await gate.issueChallenge(counterpartyOnboarding);
   assert.equal((await gate.decide(counterpartyOnboarding, s.token(c))).decision, 'block');
   const throwing = { ...counterpartyOnboarding, standing: () => { throw new Error('policy exception'); } };
-  assert.equal((await s.gate.decide(throwing, s.token(s.gate.issueChallenge(throwing)))).decision, 'block');
+  assert.equal((await s.gate.decide(throwing, s.token(await s.gate.issueChallenge(throwing)))).decision, 'block');
   const all = entries(s.dir); assert.equal(all.length, 2);
   assert.ok(!JSON.stringify(all).includes('MUST-NOT-LOG'));
 });
@@ -199,7 +201,7 @@ test('rotation refresh preserves the exact key set actually used, never private 
   const withPrivate = next.jwks.map((key) => ({ ...key, d: 'PRIVATE-DO-NOT-RETAIN' }));
   const gate = await Gate.create({ domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false,
     nowSeconds: () => NOW, admissionLog: s.log, fetchFn: fakeRelayFetch(() => ({ json: { keys: withPrivate } })) });
-  const c = gate.issueChallenge(counterpartyOnboarding);
+  const c = await gate.issueChallenge(counterpartyOnboarding);
   const token = s.token(c, { issuer: next });
   const decision = await gate.decide(counterpartyOnboarding, token);
   assert.equal(decision.decision, 'allow', JSON.stringify(decision.reasons));
@@ -213,7 +215,7 @@ test('rotation refresh preserves the exact key set actually used, never private 
 
 
 test('unused outer proofs cannot create observed roots or invalidate an otherwise valid receipt (RED)', async () => {
-  const s = await setup(); const c = s.gate.issueChallenge(counterpartyOnboarding);
+  const s = await setup(); const c = await s.gate.issueChallenge(counterpartyOnboarding);
   const raw = JSON.parse(Buffer.from(s.token(c), 'base64url').toString('utf8')) as Record<string, unknown>;
   const bogus = { pe_id: 'unused', anchor: { batch_id: `0x${'aa'.repeat(32)}` }, leaf: { leaf_value: `0x${'bb'.repeat(32)}` }, merkle_proof: [] };
   raw.proofs = [bogus]; raw.disclosure_proofs = [bogus];
@@ -262,12 +264,13 @@ test('RED — slow response bytes cannot evade the anchor transport total deadli
 
 test('PE-fact receipts preserve valid inclusion and exact untrusted/false-anchor refusals offline', async () => {
   const s = await setup(); const good = await startAnchorStub(); const bad = await startAnchorStub('false');
-  const policy = { slug: 'pe-fact', name: 'PE fact', action: 'Check an anchored fact', description: 'Test policy', predicates: [], standing: () => [] };
+  // A PE fact carries no session content under one signature, so it reads unknown: this anchor test opts out of the step-up.
+  const policy = { slug: 'pe-fact', name: 'PE fact', action: 'Check an anchored fact', description: 'Test policy', predicates: [], standing: () => [], sessionContent: 'off' as const };
   try {
     for (const which of ['valid', 'untrusted', 'false'] as const) {
       const gate = await Gate.create({ domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false,
         nowSeconds: () => NOW, admissionLog: s.log, rpcUrl: which === 'false' ? bad.url : good.url, fetchFn: fetch });
-      const c = gate.issueChallenge(policy); const hash = `0x${'ab'.repeat(32)}` as Hex;
+      const c = await gate.issueChallenge(policy); const hash = `0x${'ab'.repeat(32)}` as Hex;
       const privateKeyHex = 'a'.repeat(64); const address = deriveAddressFromPrivateKey(privateKeyHex).toLowerCase();
       const claims = [{ pe_id: 'pe_fact_test', envelope_hash: hash }];
       const { body } = buildAgentPresentationRequest({ privateKeyHex, tier: 'pe_fact', burnId: 'b'.repeat(64),

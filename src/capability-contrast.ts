@@ -97,7 +97,7 @@ function runRecord(who: IllustrativePresenter, env: GateChallengeEnvelope, label
 async function decideRuns(ctx: Ctx, gate: Gate, policy: GatePolicy, fields: (who: IllustrativePresenter) => PresentationFieldOptions = () => ({})): Promise<CapabilityRun[]> {
   const runs: CapabilityRun[] = [];
   for (const who of ctx.presenters) {
-    const env = gate.issueChallenge(policy);
+    const env = await gate.issueChallenge(policy);
     const label = `${policy.slug}/${who.id}`;
     const token = tokenFor(ctx, env, who, label, fields(who));
     const decision = await gate.decide(policy, token);
@@ -158,7 +158,7 @@ async function deviceBound(ctx: Ctx, policy: GatePolicy): Promise<CapabilityExam
   const gate = await gateFor(ctx);
   const runs = await decideRuns(ctx, gate, policy);
   const est = ctx.presenters.find((p) => p.id === 'established') as IllustrativePresenter;
-  const env = gate.issueChallenge(policy);
+  const env = await gate.issueChallenge(policy);
   const asserted = await gate.decide(policy, tokenFor(ctx, env, est, `${policy.slug}/established/asserted`, { device: ILLUSTRATIVE_DEVICES.asserted }));
   return {
     capability: 'device-bound presentation', policy, runs,
@@ -211,7 +211,7 @@ async function approval(ctx: Ctx, policy: GatePolicy): Promise<CapabilityExample
   const action = asked?.step_up?.action as GateAction;
   const opts = { jwks: ctx.issuer.jwks, gate: { domain: DOMAIN, publicJwk: ctx.key.publicJwk }, nowSeconds: ILLUSTRATIVE_NOW };
   const receipt = await forgeApprovalReceipt(ctx.issuer, action, [human, treasurer], { request_id: 'apr_illustrative_payment_two' });
-  const env = gate.issueChallenge(policy);
+  const env = await gate.issueChallenge(policy);
   const admitted = await gate.decide(policy, tokenFor(ctx, env, est, `${policy.slug}/established/approved`), { approval: { receipt, action } });
   const executed: string[] = [];
   const pay = async (a: GateAction): Promise<string> => { executed.push(`${a.fields.amount} ${a.fields.currency} → ${a.fields.recipient}`); return 'paid'; };
@@ -286,11 +286,11 @@ async function sessionContent(ctx: Ctx, policy: GatePolicy): Promise<CapabilityE
   const gate = await gateFor(ctx);
   const runs = await decideRuns(ctx, gate, policy);
   const est = ctx.presenters.find((p) => p.id === 'established') as IllustrativePresenter;
-  const tainted = await gate.decide(policy, tokenFor(ctx, gate.issueChallenge(policy), est, `${policy.slug}/established/tainted`, { session_content: 'tainted' }));
-  const unknown = await gate.decide(policy, tokenFor(ctx, gate.issueChallenge(policy), est, `${policy.slug}/established/unknown`, { session_content: 'unknown' }));
+  const tainted = await gate.decide(policy, tokenFor(ctx, await gate.issueChallenge(policy), est, `${policy.slug}/established/tainted`, { session_content: 'tainted' }));
+  const unknown = await gate.decide(policy, tokenFor(ctx, await gate.issueChallenge(policy), est, `${policy.slug}/established/unknown`, { session_content: 'unknown' }));
   const action = tainted.step_up?.action as GateAction;
   const receipt = await forgeApprovalReceipt(ctx.issuer, action, [privateKeyToAccount(illustrativeApproverKey('linked-human'))], { request_id: 'apr_illustrative_session_change' });
-  const approved = await gate.decide(policy, tokenFor(ctx, gate.issueChallenge(policy), est, `${policy.slug}/established/tainted-approved`, { session_content: 'tainted' }), { approval: { receipt, action } });
+  const approved = await gate.decide(policy, tokenFor(ctx, await gate.issueChallenge(policy), est, `${policy.slug}/established/tainted-approved`, { session_content: 'tainted' }), { approval: { receipt, action } });
   return {
     capability: 'session-content check', policy, runs,
     cases: [
@@ -350,7 +350,7 @@ async function graduated(ctx: Ctx, policy: GatePolicy): Promise<CapabilityExampl
   const cases: ContrastCase[] = [];
   const at = async (mode: 'monitor' | 'step_up' | 'enforce', label: string): Promise<void> => {
     if (gate.modeOf(policy) !== mode) await gate.setMode(cls, mode, `illustrative: move to ${mode}`);
-    const d = await gate.decide(policy, tokenFor(ctx, gate.issueChallenge(policy), fresh, `${policy.slug}/fresh/${mode}`));
+    const d = await gate.decide(policy, tokenFor(ctx, await gate.issueChallenge(policy), fresh, `${policy.slug}/fresh/${mode}`));
     cases.push(decisionCase(mode, label, d, { mode: d.mode, would_have: d.would_have, link: d.link ?? null, step_up: d.step_up ? { scope: d.step_up.scope, reasons: d.step_up.reasons } : null }));
   };
   await at('monitor', 'Monitor: the fresh key is admitted; the decision enforcement would have made is recorded, with the invitation');

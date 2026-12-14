@@ -54,6 +54,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   verifyPresentationToken,
   decodePresentationToken,
+  compactPresentationToken,
   fetchProvianPresentationKeys,
   generateRequesterKey,
   requesterWellKnownDocument,
@@ -76,7 +77,8 @@ import { SessionRegistry } from './sessions.js';
 import type { DisclosureAnswer } from '@provian/agent-sdk';
 import { buildReport } from './report.js';
 import { captureAnchorObservations, anchorFetch, anchorReader } from './anchor-evidence.js';
-import { AdmissionLogError, publicPresentationKeys, sealAdmission, sealModeChange, type AdmissionLog, type AdmissionRecord, type DecisionContext } from './admission.js';
+import { AdmissionLogError, publicPresentationKeys, sealAdmission, sealModeChange, type AdmissionLog, type AdmissionRecord, type DecisionContext, type RequestWithoutPresentation } from './admission.js';
+import { createMemoryGateStateStore, tokenSha256, type GateStateStore, type StoredChallenge } from './state-store.js';
 
 export const DEFAULT_RELAY_URL = 'https://api.provian.ai';
 /** Mirrors the relay: a token is checked inside ±60 s of clock skew. */
@@ -114,7 +116,8 @@ export interface GateOptions {
   /** Provian's presentation keys, if already fetched (offline / tests). Else fetched once from the relay. */
   readonly jwks?: readonly PresentationJwk[];
   /** Where accepted presentation ids are remembered. Default: in memory (one process). Use the SDK's
-   *  `createFileSeenStore(path)` when more than one process may decide. */
+   *  `createFileSeenStore(path)` when more than one process on one host may decide, or
+   *  `createGcsSeenStore(...)` when several instances do. */
   readonly seenStore?: PresentationSeenStore;
   /** Challenge lifetime in seconds (60..604800). Default 900. */
   readonly challengeTtlSeconds?: number;
@@ -136,15 +139,34 @@ export interface GateOptions {
   /** Bound-session windows and the standing-feed state they depend on. Default: a registry that
    *  opens windows only while a standing feed is attached and fresh. */
   readonly sessions?: SessionRegistry;
+  /** Where issued challenges and their answers are kept. Default: in memory (one process, lost on
+   *  restart). The service uses a directory under GATE_DATA_DIR, or Cloud Storage (GATE_STATE_URL),
+   *  so a restart or another instance reads the same challenges and answers. */
+  readonly stateStore?: GateStateStore;
 }
 
-interface IssuedChallenge {
-  readonly envelope: GateChallengeEnvelope;
-  readonly policy: string;
-  consumedAt: number | null;
-  /** The token that answered it and the decision, so the same token sent again gets the same answer. */
-  answer: { readonly token: string; readonly decision: Decision } | null;
+/** A token's payload read from its compact form: for a reputation token, the payload under Provian's
+ *  signature, never the unsigned copy a full token repeats beside it. Unverified until `decide` runs. */
+function compactPayload(token: string): Record<string, unknown> | null {
+  const payload = decodePresentationToken(compactPresentationToken(token.trim()))?.payload as unknown;
+  return typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : null;
 }
+
+/** The challenge nonce a token names (a lookup key, never a fact). */
+function nonceOf(token: string): string | null {
+  const chal = compactPayload(token)?.chal;
+  return typeof chal === 'string' && chal.length > 0 ? chal : null;
+}
+
+/** The presentation's own deadline (`exp`), or null. */
+function presentationExpiry(token: string): number | null {
+  const exp = compactPayload(token)?.exp;
+  return typeof exp === 'number' && Number.isFinite(exp) ? exp : null;
+}
+
+/** Local-verify refusals that do NOT become the challenge's answer even when the token is genuine:
+ *  a replay means a first acceptance of the same presentation exists, and that decision is the answer. */
+const NOT_RECORDED_LOCAL_REASONS: readonly string[] = ['replayed'];
 
 /** What a requester's page reads while it waits: still waiting, or the decision. */
 export type ChallengeStatus =
@@ -184,8 +206,8 @@ export class Gate {
   private readonly fetchFn: typeof fetch;
   private readonly anchorFetchFn: typeof fetch;
   private readonly now: () => number;
-  /** Challenges this gate issued and has not yet consumed, by nonce. */
-  private readonly issued = new Map<string, IssuedChallenge>();
+  /** Challenges this gate issued and the answer each got (shared across restarts and instances). */
+  private readonly state: GateStateStore;
   /** The mode each action class is in (unlisted: enforce). */
   private readonly modes = new Map<string, EnforcementMode>();
   /** Bound-session windows and the standing-feed state. */
@@ -209,6 +231,7 @@ export class Gate {
     this.anchorFetchFn = opts.fetchFn ?? anchorFetch;
     this.now = opts.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
     this.sessions = opts.sessions ?? new SessionRegistry();
+    this.state = opts.stateStore ?? createMemoryGateStateStore();
   }
 
   /** Build a gate. Fetches Provian's presentation keys once unless `jwks` is given. */
@@ -276,10 +299,10 @@ export class Gate {
   /**
    * Issue a SIGNED challenge for `policy`, optionally addressed to one presenter (its 0x address).
    * The returned envelope is what the presenter receives — `JSON.stringify` it onto any channel.
-   * The gate remembers it until it expires or is answered.
+   * The gate's state store keeps it until its deadline passes; it resolves only once it is stored.
    */
-  issueChallenge(policy: GatePolicy, opts: { presenter?: string } = {}): GateChallengeEnvelope {
-    this.prune();
+  async issueChallenge(policy: GatePolicy, opts: { presenter?: string } = {}): Promise<GateChallengeEnvelope> {
+    const now = this.now();
     const presenter = opts.presenter?.trim().toLowerCase();
     const require: ChallengeRequire | null = policy.requireDeviceBinding ? { device_binding: true } : null;
     const envelope = issueGateChallenge({
@@ -287,15 +310,15 @@ export class Gate {
       predicates: policy.predicates as Predicate[],
       ...(policy.disclosures && policy.disclosures.length > 0 ? { disclosures: policy.disclosures } : {}),
       ttlSeconds: this.challengeTtl,
-      nowSeconds: this.now(),
+      nowSeconds: now,
       ...(presenter ? { presenter } : {}),
       ...(require ? { require } : {}),
       ...(this.returnAddress ? { returnUrl: this.returnUrlFor(policy) } : {}),
     });
-    // A nonce of our own making can never collide with one we already hold; refuse rather than overwrite.
-    if (this.issued.has(envelope.challenge)) throw new Error('challenge nonce collision');
+    // A nonce of our own making can never collide with one we already hold; the store refuses rather than overwrite.
+    const expiresAt = typeof envelope.expiresAt === 'number' ? envelope.expiresAt : now;
+    await this.state.putChallenge(envelope.challenge, { v: 1, policy: policy.slug, envelope, forget_after: expiresAt + CLOCK_SKEW_SECONDS }, now);
     this.admissionLog?.rememberChallenge(envelope);
-    this.issued.set(envelope.challenge, { envelope, policy: policy.slug, consumedAt: null, answer: null });
     return envelope;
   }
 
@@ -305,15 +328,28 @@ export class Gate {
   }
 
   /**
-   * The decision this gate already made for exactly this token, or null. A presenter's app that
-   * retries a delivery whose answer it never received reads it here (the service answers 409 with
-   * it). It grants nothing: `decide` itself stays one-shot and blocks the replay.
+   * The decision this gate already made for exactly this token (the same bytes, by SHA-256), as its
+   * challenge's answer, or null. A presenter's app that retries a delivery whose answer it never
+   * received reads it here (the service answers 409 with it). It grants nothing by itself: `decide`
+   * stays one-shot and blocks the replay. Read from the state store, so it survives a restart and is
+   * the same on every instance sharing the store.
    */
-  priorAnswer(policy: GatePolicy, token: string): Decision | null {
-    const nonce = decodePresentationToken(token.trim())?.payload?.chal;
-    if (typeof nonce !== 'string') return null;
-    const c = this.issued.get(nonce);
-    return c && c.policy === policy.slug && c.answer && c.answer.token === token.trim() ? c.answer.decision : null;
+  async priorAnswer(policy: GatePolicy, token: string): Promise<Decision | null> {
+    const nonce = nonceOf(token);
+    if (nonce === null) return null;
+    const a = await this.state.getAnswer(nonce, this.now());
+    return a && a.decision.policy === policy.slug && a.token_sha256 === tokenSha256(token) ? a.decision : null;
+  }
+
+  /**
+   * The decision this gate already made for exactly this token, while the presentation it carries is
+   * still inside its own deadline — what a signed request carrying that same token may reuse instead
+   * of deciding again (see `authorizeRequest`). Null otherwise.
+   */
+  async recordedDecision(policy: GatePolicy, token: string): Promise<Decision | null> {
+    const exp = presentationExpiry(token);
+    if (exp === null || this.now() > exp + CLOCK_SKEW_SECONDS) return null;
+    return this.priorAnswer(policy, token);
   }
 
   /**
@@ -321,11 +357,12 @@ export class Gate {
    * decision (with its reasons, never the presenter's record). Null when this gate holds no such
    * challenge (never issued, or expired and forgotten).
    */
-  challengeStatus(policy: GatePolicy, nonce: string): ChallengeStatus | null {
-    this.prune();
-    const c = this.issued.get(nonce);
+  async challengeStatus(policy: GatePolicy, nonce: string): Promise<ChallengeStatus | null> {
+    const now = this.now();
+    const c = await this.state.getChallenge(nonce, now);
     if (!c || c.policy !== policy.slug) return null;
-    if (c.answer) return { state: 'decided', decision: c.answer.decision.decision, reasons: c.answer.decision.reasons, scope: c.answer.decision.scope ?? null };
+    const a = await this.state.getAnswer(nonce, now);
+    if (a) return { state: 'decided', decision: a.decision.decision, reasons: a.decision.reasons, scope: a.decision.scope ?? null };
     return { state: 'waiting', expires_at: typeof c.envelope.expiresAt === 'number' ? c.envelope.expiresAt : null };
   }
 
@@ -349,16 +386,15 @@ export class Gate {
     const now = this.now();
     const evidence: DecisionEvidence = { challenge: null, local: null, jwks: publicPresentationKeys(this.jwks),
       context: { mode: this.modeOf(policy), request_key_thumbprint: opts.requestKeyThumbprint ?? null, gate_state_reasons: [], approval: null } };
+    // The challenge the token names is read from the state store BEFORE anything is verified or
+    // claimed. An unreadable store throws GateStateError (the service answers 503) with nothing consumed.
+    const nonce = opts.challenge === undefined && typeof token === 'string' ? nonceOf(token) : null;
+    const issued = nonce !== null ? await this.state.getChallenge(nonce, now) : null;
     let decision: Decision;
     try {
-      const decoded = decodePresentationToken(token.trim());
-      const nonce = decoded?.payload?.chal;
       evidence.challenge = opts.challenge !== undefined ? parseGateChallenge(opts.challenge)
-        : typeof nonce === 'string' ? this.issued.get(nonce)?.envelope ?? this.admissionLog?.findChallenge(nonce) ?? null : null;
-      const entry = typeof nonce === 'string' && opts.challenge === undefined ? this.issued.get(nonce) : undefined;
-      const consumedBefore = entry !== undefined && entry.consumedAt !== null;
-      decision = await this.decideOrThrow(policy, token, opts, evidence, now);
-      if (entry && !consumedBefore && entry.consumedAt !== null && entry.answer === null) entry.answer = { token: token.trim(), decision };
+        : issued?.envelope ?? (nonce !== null ? this.admissionLog?.findChallenge(nonce) ?? null : null);
+      decision = await this.decideOrThrow(policy, token, opts, evidence, now, issued);
     } catch (err) {
       decision = this.block(policy, [`error: ${err instanceof Error ? err.message : String(err)}`], null, [], null, null);
     }
@@ -381,9 +417,7 @@ export class Gate {
     return decision;
   }
 
-  private async decideOrThrow(policy: GatePolicy, token: string, opts: DecideOptions, evidence: DecisionEvidence, now: number): Promise<Decision> {
-    this.prune();
-
+  private async decideOrThrow(policy: GatePolicy, token: string, opts: DecideOptions, evidence: DecisionEvidence, now: number, stored: StoredChallenge | null): Promise<Decision> {
     // The token must at least be a presentation. (Its contents are not trusted until verified.)
     const presentation = typeof token === 'string' ? decodePresentationToken(token.trim()) : null;
     if (!presentation || (presentation.tier !== 'reputation' && presentation.tier !== 'pe_fact')) {
@@ -394,14 +428,17 @@ export class Gate {
     // the envelope handed back to us. In both modes the envelope is re-verified below.
     const nonce = typeof presentation.payload?.chal === 'string' ? presentation.payload.chal : null;
     let envelope: GateChallengeEnvelope | null = null;
-    let issued: IssuedChallenge | null = null;
+    let issued: StoredChallenge | null = null;
     if (opts.challenge !== undefined) {
       envelope = parseGateChallenge(opts.challenge);
       if (!envelope) return this.block(policy, ['challenge: not a well-formed challenge envelope'], null, [], null, null);
     } else if (nonce !== null) {
-      issued = this.issued.get(nonce) ?? null;
+      issued = stored !== null && stored.envelope.challenge === nonce ? stored : null;
       if (!issued) return this.block(policy, ['challenge: not one this gate issued, or already answered or expired'], null, [], null, null);
+      // A token sent to another policy's endpoint records nothing on its challenge: the challenge stays
+      // open for the delivery to the address it names.
       if (issued.policy !== policy.slug) return this.block(policy, [`challenge: issued for policy "${issued.policy}", not "${policy.slug}"`], null, [], null, null);
+      if (await this.state.getAnswer(nonce, now)) return this.block(policy, ['challenge: already answered'], null, [], null, null);
       envelope = issued.envelope;
     } else {
       return this.block(policy, ['token: carries no challenge nonce'], null, [], null, null);
@@ -417,13 +454,21 @@ export class Gate {
     if (verdict.requester.type !== 'domain' || verdict.requester.id !== this.domain || envelope.audience !== this.domain) {
       return this.block(policy, ['challenge: not addressed to this gate'], null, [], null, null);
     }
+    // An early refusal of a token that genuinely answers this challenge is the challenge's answer
+    // (see recordEarlyAnswer for the rule).
+    const live = envelope;
+    const early = (reasons: readonly string[], verification: VerificationRecord | null): Promise<Decision> => {
+      const d = this.block(policy, reasons, null, [], null, verification);
+      return issued ? this.recordEarlyAnswer(token, issued, live, now, d) : Promise.resolve(d);
+    };
+
     // The envelope must ask exactly this policy's questions (a token for another policy's challenge
-    // answers other questions).
+    // answers other questions; a policy changed since the challenge was issued asks other questions).
     if (!samePredicateSet(policy.predicates, envelope.predicates ?? [])) {
-      return this.block(policy, [`challenge: its predicates are not policy "${policy.slug}"'s`], null, [], null, null);
+      return early([`challenge: its predicates are not policy "${policy.slug}"'s`], null);
     }
     if (!sameDisclosureSet(policy.disclosures ?? [], envelope.disclosures ?? [])) {
-      return this.block(policy, [`challenge: its disclosure requests are not policy "${policy.slug}"'s`], null, [], null, null);
+      return early([`challenge: its disclosure requests are not policy "${policy.slug}"'s`], null);
     }
 
     // STEP 3a — the stateless relay verify (a second opinion; the relay records nothing).
@@ -433,11 +478,13 @@ export class Gate {
       const r = await this.relayVerifyToken(token, envelope);
       relayStatus = r.status;
       relay = r.body;
+      if (r.status === 'unreachable') {
+        // Nothing was claimed and nothing is recorded: the presenter can send the same token again.
+        return this.block(policy, ['relay verify: the relay could not be reached'], null, [], null, { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' });
+      }
       if (r.status !== 'valid') {
-        const detail = r.status === 'invalid'
-          ? (typeof relay?.reason === 'string' ? relay.reason : typeof relay?.error === 'string' ? relay.error : 'refused')
-          : 'the relay could not be reached';
-        return this.block(policy, [`relay verify: ${detail}`], null, [], null, { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' });
+        const detail = typeof relay?.reason === 'string' ? relay.reason : typeof relay?.error === 'string' ? relay.error : 'refused';
+        return early([`relay verify: ${detail}`], { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' });
       }
     }
 
@@ -451,14 +498,16 @@ export class Gate {
     }
     if (!local.valid) {
       const replay: VerificationRecord['replay'] = local.reason === 'replayed' ? 'replayed' : 'n/a';
-      return this.block(policy, [`local verify: ${local.reason}`], null, [], null, { relay: relayStatus, local: 'invalid', onchain_checked: false, replay });
+      const verification: VerificationRecord = { relay: relayStatus, local: 'invalid', onchain_checked: false, replay };
+      if (NOT_RECORDED_LOCAL_REASONS.includes(local.reason)) return this.block(policy, [`local verify: ${local.reason}`], null, [], null, verification);
+      return early([`local verify: ${local.reason}`], verification);
     }
 
     // The two verifiers must agree about what they verified.
     if (relay !== null) {
       const disagreement = this.disagreement(relay, local);
       if (disagreement) {
-        return this.block(policy, [`relay and local verify disagree: ${disagreement}`], null, [], null, { relay: 'invalid', local: 'valid', onchain_checked: local.onchainChecked, replay: 'first' });
+        return early([`relay and local verify disagree: ${disagreement}`], { relay: 'invalid', local: 'valid', onchain_checked: local.onchainChecked, replay: 'first' });
       }
     }
 
@@ -503,13 +552,6 @@ export class Gate {
       if (refused) evaluation = evaluatePolicy(policy, view, { ...ctx, approval: { ok: false, reason: refused } });
     }
 
-    // The challenge is answered: it cannot be answered again (the presentation id is separately
-    // one-shot in the seen-store).
-    if (issued) {
-      if (issued.consumedAt !== null) return this.block(policy, ['challenge: already answered'], null, [], null, null);
-      issued.consumedAt = now;
-    }
-
     let stepUp: StepUpRequirement | undefined;
     if (evaluation.stepUpReasons.length > 0) {
       const scope = policy.stepUpScope ?? 'step_up';
@@ -525,7 +567,7 @@ export class Gate {
       }) : undefined;
       stepUp = { device_binding: true, gate_approval: true, scope, reasons: evaluation.stepUpReasons, ...(action ? { action } : {}) };
     }
-    return this.render(policy, now, {
+    const decision = this.render(policy, now, {
       decision: evaluation.decision, would_have: evaluation.would_have, reasons: evaluation.reasons,
       presentation: {
         id: view.presentationId, tier: view.tier,
@@ -537,6 +579,85 @@ export class Gate {
       binding: { request_key_thumbprint: extensions.requestKeyThumbprint, standing_handle: extensions.standingHandle, device: extensions.device, session_content: extensions.sessionContent },
       ...(stepUp ? { step_up: stepUp } : {}),
     });
+    // The challenge is answered: recording its answer consumes it, and the first answer stands (the
+    // presentation id is separately one-shot in the seen-store).
+    if (issued) {
+      const claimed = await this.state.claimAnswer(issued.envelope.challenge, {
+        v: 1, nonce: issued.envelope.challenge, token_sha256: tokenSha256(token), decision, answered_at: now, forget_after: issued.forget_after,
+      });
+      if (!claimed.first) return this.block(policy, ['challenge: already answered'], null, [], null, null);
+    }
+    return decision;
+  }
+
+  /**
+   * Record an early refusal as the challenge's answer, so the requester's page shows it and the same
+   * token sent again gets it back — ONLY when the token is proven to answer this challenge.
+   *
+   * The rule: the token is the challenge's answer when the SDK verifier, run offline against this
+   * challenge and the Provian keys this gate holds, without claiming the one-shot slot, accepts it —
+   * Provian's signature over the presentation verifies, and its nonce, audience, requester and
+   * deadline are this challenge's. Anyone can write any nonce into a token; only the relay can sign
+   * one, and it signs only for a presenter who burned against this challenge. So a token someone
+   * made up, or one answering another challenge, records nothing: its sender gets its 403 and the
+   * challenge stays open for the presenter it was meant for. Racing a bad token at a live challenge
+   * therefore denies no one. To record an answer first, a stranger has to burn and present against
+   * the challenge — exactly what answering it takes at all, and an addressed challenge refuses even
+   * that presenter. A refusal the presenter fixes by sending the same token again (the relay could not
+   * be reached) and a replay of an already-accepted presentation are never recorded here.
+   */
+  private async recordEarlyAnswer(token: string, issued: StoredChallenge, envelope: GateChallengeEnvelope, now: number, decision: Decision): Promise<Decision> {
+    if (!(await this.answersChallenge(token, envelope, now))) return decision;
+    await this.state.claimAnswer(issued.envelope.challenge, {
+      v: 1, nonce: issued.envelope.challenge, token_sha256: tokenSha256(token), decision, answered_at: now, forget_after: issued.forget_after,
+    });
+    return decision;
+  }
+
+  /** Whether `token` is a genuine Provian presentation answering `envelope` (offline; claims nothing). */
+  private async answersChallenge(token: string, envelope: GateChallengeEnvelope, now: number): Promise<boolean> {
+    const noNetwork: typeof fetch = async () => { throw new Error('the answer check reads no network'); };
+    try {
+      const r = await verifyPresentationToken(token.trim(), {
+        challenge: envelope, jwks: publicPresentationKeys(this.jwks), acceptOnce: false, requireOnchain: false, nowSeconds: now, fetchFn: noNetwork,
+      });
+      return r.valid === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The decision for a request this gate admits without deciding a presentation, in monitor mode:
+   * one that carried no presentation (`via: 'monitor'` — enforcement would have challenged it, so it
+   * would have blocked, for `reason`), or one admitted on a live bound window (`via: 'window'`). It is
+   * sealed into the admission log like every decision, and `reverify-admission` re-checks it.
+   */
+  async decideWithoutPresentation(policy: GatePolicy, o: { readonly via: 'monitor' | 'window'; readonly reason: string; readonly requestKeyThumbprint: string | null; readonly windowPresentationId?: string | null }): Promise<Decision> {
+    const receivedAt = new Date().toISOString();
+    const now = this.now();
+    const decision = o.via === 'window'
+      ? this.render(policy, now, {
+        decision: 'allow', would_have: 'allow', reasons: [o.reason], presentation: null, predicates: [], disclosures: [], standing: null,
+        verification: null, view: null, scope: 'full',
+      })
+      : this.block(policy, [o.reason], null, [], null, null);
+    if (this.admissionLog) {
+      const request: RequestWithoutPresentation = { via: o.via, reason: o.reason, window_presentation_id: o.windowPresentationId ?? null };
+      const record: AdmissionRecord = {
+        kind: 'provian-gate-admission.v1', id: randomUUID(), received_at: receivedAt, verified_at_seconds: now,
+        token: '', challenge: null,
+        policy: { slug: policy.slug, name: policy.name, action: policy.action, description: policy.description,
+          predicates: policy.predicates, ...(policy.disclosures ? { disclosures: policy.disclosures } : {}) },
+        verification: { local: null, jwks: publicPresentationKeys(this.jwks) }, anchor_observations: [], decision,
+        gate_public_jwk: { kty: 'OKP', crv: 'Ed25519', kid: this.key.publicJwk.kid, x: this.key.publicJwk.x },
+        context: { mode: this.modeOf(policy), request_key_thumbprint: o.requestKeyThumbprint, gate_state_reasons: [], approval: null },
+        without_presentation: request,
+      };
+      try { await this.admissionLog.append(sealAdmission(record, this.key)); }
+      catch { throw new AdmissionLogError(); }
+    }
+    return decision;
   }
 
   /** Assemble a decision with its mode, report and (in monitor) the invitation. */
@@ -583,7 +704,9 @@ export class Gate {
     }
     let body: RelayVerifyResponse | null = null;
     try { body = (await res.json()) as RelayVerifyResponse; } catch { body = null; }
-    if (res.status >= 500 || body === null) return { status: 'unreachable', body };
+    // A relay that is down, overloaded or rate limiting has not answered: a transient failure the
+    // presenter fixes by sending the same token again (it is never recorded as the challenge's answer).
+    if (res.status >= 500 || res.status === 429 || res.status === 408 || body === null) return { status: 'unreachable', body };
     return { status: body.valid === true ? 'valid' : 'invalid', body };
   }
 
@@ -646,15 +769,5 @@ export class Gate {
       reasons: monitor ? ['monitor: admitted; enforcement would have blocked', ...reasons] : reasons,
       presentation, predicates, disclosures, standing, verification, view, scope: monitor ? 'full' : 'none',
     });
-  }
-
-  /** Forget expired and answered challenges. */
-  private prune(): void {
-    const now = this.now();
-    for (const [nonce, c] of this.issued) {
-      const exp = typeof c.envelope.expiresAt === 'number' ? c.envelope.expiresAt : 0;
-      // An answered challenge is kept until its deadline so the requester's page can read the decision.
-      if (now > exp + CLOCK_SKEW_SECONDS) this.issued.delete(nonce);
-    }
   }
 }

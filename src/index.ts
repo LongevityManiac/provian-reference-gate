@@ -3,8 +3,12 @@
  *
  *   import { Gate, generateGateKey, paymentRail } from 'provian-reference-gate';
  *   const gate = await Gate.create({ domain: 'gate.example.com', key });
- *   const challenge = gate.issueChallenge(paymentRail);      // hand JSON.stringify(challenge) to the presenter
- *   const decision = await gate.decide(paymentRail, token);  // 'allow' | 'block', with reasons, standing and a report
+ *   const challenge = await gate.issueChallenge(paymentRail); // hand JSON.stringify(challenge) to the presenter
+ *   const decision = await gate.decide(paymentRail, token);   // 'allow' | 'block', with reasons, standing and a report
+ *
+ * Challenges and their answers live in the gate's state store (default: memory, one process). Pass
+ * `stateStore: createDirectoryGateStateStore(dir)` or `createGcsGateStateStore({ bucket, prefix })` so
+ * a restart, or every instance of a multi-instance deployment, reads the same state.
  *
  * Serve gate.wellKnownDocument() at https://gate.example.com/.well-known/provian-requester.json.
  */
@@ -12,14 +16,19 @@ export { Gate, generateGateKey, DEFAULT_RELAY_URL, type GateOptions, type Decide
 export {
   describePredicate, canonicalPredicate, samePredicate, samePredicateSet, evaluatePredicates,
   describeDisclosure, sameDisclosureSet,
-  adverseStandingOf, adverseSentences, standingValue, sessionContentStepUp,
+  adverseStandingOf, adverseSentences, standingValue, sessionContentStepUp, stepUpObjections,
 } from './policy.js';
 export {
   counterpartyOnboarding, paymentRail, repositoryMerge, missionCriticalAction, sensitiveSite, examplePolicies,
   credentialRequest, credentialObjection, ILLUSTRATIVE_ATTESTATION, ILLUSTRATIVE_CREDENTIAL,
   type ExampleConfig, type AttestationFacts, type NamedCredential,
 } from './examples/index.js';
-export { exampleConfigFromEnv, hardeningConfigFromEnv, hardenPolicy, type HardeningConfig } from './config.js';
+export { exampleConfigFromEnv, hardeningConfigFromEnv, hardenPolicy, gateStores, type HardeningConfig, type GateStores } from './config.js';
+export {
+  createMemoryGateStateStore, createDirectoryGateStateStore, createGcsGateStateStore, createGcsSeenStore, metadataServerToken, parseGcsUrl, tokenSha256,
+  GateStateError, type GateStateStore, type StoredChallenge, type StoredAnswer, type GcsOptions, type GcsLocation,
+} from './state-store.js';
+export { createGateService, type GateServiceOptions } from './service.js';
 export { buildReport, formatReport, REPORT_HEADINGS, type GateReport, type ReportSection, type ReportLine, type ReportHeading } from './report.js';
 export type {
   Predicate, PredicateOp, AnsweredPredicate, GateKey, GatePolicy, VerifiedView, Decision, AdverseStanding, VerificationRecord,
@@ -30,7 +39,7 @@ export { ENFORCEMENT_MODES, EARN_RECORD_LINK } from './types.js';
 export {
   createFileAdmissionLog, reverifyAdmission, sealModeChange, AdmissionLogError,
   type AdmissionLog, type AdmissionEntry, type AdmissionRecord, type DecisionContext, type ModeChangeEntry, type ModeChangeRecord,
-  type AdmissionReverification, type ModeChangeReverification,
+  type AdmissionReverification, type ModeChangeReverification, type RequestWithoutPresentation,
 } from './admission.js';
 
 // Request-bound presentations and bound sessions.

@@ -6,7 +6,7 @@
  * `true`, and to apply its own rule over Standing. Nothing here calls the network.
  */
 import { disclosureRequestMatches, type CanonicalDisclosureRequest } from '@provian/agent-sdk';
-import type { AdverseStanding, AnsweredPredicate, Predicate, VerifiedView } from './types.js';
+import type { AdverseStanding, AnsweredPredicate, GatePolicy, Predicate, VerifiedView } from './types.js';
 
 /** `work.witnessed_90d gte 25` / `standing.adverse_events in {0}` — the predicate, readably. */
 export function describePredicate(p: Predicate): string {
@@ -111,12 +111,22 @@ export function adverseSentences(view: VerifiedView): string[] {
 }
 
 /**
- * The reference session-content rule, for a policy's `stepUp`: a session the device's observer saw
- * read only witnessed input (`clean`) passes; `tainted` or `unknown` (including a presentation with
- * no device statement) steps up to a gate-written approval.
+ * The reference session-content rule, applied to every policy by default: a session the device's
+ * observer saw read only witnessed input (`clean`) passes; `tainted` or `unknown` (including a
+ * presentation with no device statement) steps up to a gate-written approval.
  */
 export function sessionContentStepUp(view: VerifiedView): string[] {
   const content = view.extensions?.sessionContent ?? 'unknown';
   if (content === 'clean') return [];
   return [content === 'tainted' ? 'session_content_tainted' : 'session_content_unknown'];
+}
+
+/**
+ * Everything a gate-written approval can answer for `policy`: the session-content rule (unless the
+ * policy sets `sessionContent: 'off'`), then the policy's own `stepUp` objections, each once.
+ */
+export function stepUpObjections(policy: GatePolicy, view: VerifiedView): string[] {
+  const out = policy.sessionContent === 'off' ? [] : sessionContentStepUp(view);
+  for (const r of policy.stepUp?.(view) ?? []) if (!out.includes(r)) out.push(r);
+  return out;
 }

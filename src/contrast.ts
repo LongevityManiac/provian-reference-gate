@@ -27,7 +27,7 @@ import { formatReport } from './report.js';
 import { describeDisclosure, describePredicate } from './policy.js';
 import { DOMAIN, forgeReputationToken } from './illustrative/forge.js';
 import { startAnchorStub } from './illustrative/anchor-stub.js';
-import { ILLUSTRATIVE_NOW, establishedPresenter, freshPresenter, illustrativeIssuer, type IllustrativePresenter } from './illustrative/presenters.js';
+import { ILLUSTRATIVE_NOW, establishedPresenter, freshPresenter, illustrativeIssuer, presentationFields, type IllustrativePresenter } from './illustrative/presenters.js';
 import type { Decision, GateKey, GatePolicy } from './types.js';
 import { runCapabilityExamples, type ContrastCase } from './capability-contrast.js';
 export type { ContrastCase } from './capability-contrast.js';
@@ -74,14 +74,19 @@ export interface ContrastRecord {
 }
 
 async function runOne(gate: Gate, policy: GatePolicy, who: IllustrativePresenter, issuer: ReturnType<typeof illustrativeIssuer>): Promise<ContrastRun> {
-  const challenge = gate.issueChallenge(policy);
+  const challenge = await gate.issueChallenge(policy);
   const burnId = crypto.createHash('sha256').update(`illustrative-burn/${policy.slug}/${who.id}`).digest('hex');
+  // Every live presentation states its device, its session content and its standing handle: the
+  // established agent presents from its attested Confidential VM, whose observer saw a clean session;
+  // the fresh key has no bound device, so its session content is unknown.
+  const fields = presentationFields(who);
   const token = forgeReputationToken({
-    issuer, presenter: who.presenter, nowSeconds: ILLUSTRATIVE_NOW, facts: { ...who.facts }, burnId, held: who.held,
+    issuer, presenter: who.presenter, nowSeconds: ILLUSTRATIVE_NOW, facts: { ...who.facts, ...fields.facts }, burnId, held: who.held,
     challenge: {
       audience: challenge.audience, challenge: challenge.challenge, expiresAt: challenge.expiresAt as number,
       predicates: challenge.predicates ?? [], disclosures: challenge.disclosures ?? [], requester: { type: 'domain', id: DOMAIN },
     },
+    extraPayload: fields.payload,
   });
   const decision = await gate.decide(policy, token);
   // The same presentation, sent again with its challenge: one-shot acceptance refuses it.

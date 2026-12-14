@@ -36,6 +36,21 @@ export interface AdmissionRecord {
   readonly gate_public_jwk: GateKey['publicJwk'];
   /** What the decision read beyond the token (absent on receipts from before modes). */
   readonly context?: DecisionContext;
+  /** Present on the record of a request the gate admitted without deciding a presentation (monitor
+   *  mode): `token` is then empty and `challenge` null. */
+  readonly without_presentation?: RequestWithoutPresentation;
+}
+
+/**
+ * A request admitted with no presentation decided for it. `monitor`: it carried none (or a window
+ * that was not live), and enforcement would have challenged it — so `would_have` is block, for
+ * `reason` (presentation_required, session_none, or the window's refusal). `window`: it was admitted
+ * on a live bound window opened by `window_presentation_id`, and would have been under enforcement too.
+ */
+export interface RequestWithoutPresentation {
+  readonly via: 'monitor' | 'window';
+  readonly reason: string;
+  readonly window_presentation_id: string | null;
 }
 
 /** The gate-side inputs to a decision, retained so offline re-verification can repeat it. */
@@ -178,6 +193,36 @@ export interface ModeChangeReverification {
   readonly at: string;
 }
 
+/**
+ * Re-check the would-have of a request admitted without a presentation: no token and no challenge;
+ * `monitor` — admitted only in monitor mode, `would_have` block, the recorded reason among the
+ * decision's reasons; `window` — allow and would-have allow, naming the window's presentation.
+ */
+function reverifyWithoutPresentation(record: AdmissionRecord, receiptValid: boolean, policy?: GatePolicy): AdmissionReverification {
+  const w = record.without_presentation as RequestWithoutPresentation;
+  const d = record.decision;
+  const mode = record.context?.mode;
+  let consistent = record.token === '' && record.challenge === null && d.presentation === null && typeof w.reason === 'string' && w.reason.length > 0;
+  if (w.via === 'monitor') {
+    consistent &&= mode === 'monitor' && d.decision === 'allow' && d.would_have === 'block' && d.reasons.includes(w.reason) && w.window_presentation_id === null;
+  } else if (w.via === 'window') {
+    consistent &&= mode === 'monitor' && d.decision === 'allow' && d.would_have === 'allow' && d.reasons.includes(w.reason) && typeof w.window_presentation_id === 'string';
+  } else {
+    consistent = false;
+  }
+  if (policy) {
+    const descriptor = { slug: policy.slug, name: policy.name, action: policy.action, description: policy.description,
+      predicates: policy.predicates, ...(policy.disclosures ? { disclosures: policy.disclosures } : {}) };
+    consistent &&= admissionCanonicalJson(descriptor) === admissionCanonicalJson(record.policy) && d.policy === policy.slug;
+  }
+  return {
+    kind: 'admission', receipt_valid: receiptValid, challenge: 'unavailable', presentation: null,
+    recorded_decision: d.decision, recorded_replay: d.verification,
+    anchor_check: offlineAnchorCheck(record.token, record.anchor_observations), verification_matches: null,
+    policy_check: consistent ? 'matches' : 'mismatch',
+  };
+}
+
 function isModeChangeEntry(entry: AdmissionEntry | ModeChangeEntry): entry is ModeChangeEntry {
   return (entry.record as { kind?: unknown }).kind === 'provian-gate-mode-change.v1';
 }
@@ -198,6 +243,7 @@ export async function reverifyAdmission(entry: AdmissionEntry | ModeChangeEntry,
   const record = entry.record;
   const receiptValid = sealValid(entry, 'provian-gate-admission.v1', trustedGateKey);
   if (!receiptValid) throw new Error('admission receipt signature invalid (or untrusted gate key)');
+  if (record.without_presentation !== undefined) return reverifyWithoutPresentation(record, receiptValid, policy);
   const noNetwork: typeof fetch = async () => { throw new Error('offline admission verification forbids network'); };
   let challenge = 'unavailable';
   let presentation: VerifyPresentationResult | null = null;

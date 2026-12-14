@@ -15,7 +15,17 @@
  *   3. Later requests: the signature alone, with a fresh nonce, while the window is live and the
  *      standing feed has not ended it.
  *
- * In monitor mode a request with no presentation is admitted with the earn-record invitation.
+ * A presentation this gate already decided (delivered to the challenge's return address first, or
+ * sent here before) is not decided again: the request signed by the key that presentation committed
+ * reuses the recorded decision — an allow admits and opens the window as a first decision would, a
+ * block is answered 403 with that decision. Nothing is consumed a second time, and no other key and
+ * no token the gate never decided can reuse anything.
+ *
+ * In monitor mode a request with no presentation is admitted with the earn-record invitation, and
+ * every admitted request carries a decision sealed into the admission log: what enforcement would
+ * have done (a request with no presentation, or no live window, would have been challenged, so
+ * `would_have` is block).
+ *
  * Payment, when configured, is verified by the operator's verifier on every admitted request; with
  * none configured, a paid resource is refused (`payment_unverifiable`).
  */
@@ -129,9 +139,14 @@ function presentedRequestKey(req: SignedRequest, token: string): Ed25519PublicJw
 export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: SignedRequest, o: AuthorizeOptions): Promise<RequestAuthorization> {
   const now = gate.nowSeconds();
   const mode = gate.modeOf(policy);
-  const challenge = (reason: string): RequestAuthorization => {
-    const envelope = gate.issueChallenge(policy);
+  const challenge = async (reason: string): Promise<RequestAuthorization> => {
+    const envelope = await gate.issueChallenge(policy);
     return { outcome: 'respond', reason, decision: null, response: challengeResponse(envelope, { ...(o.payment ? { payment: o.payment } : {}), reason }) };
+  };
+  /** Monitor: admit a request enforcement would have challenged, with its would-have decision logged. */
+  const monitorAdmit = async (reason: string, requestKeyThumbprint: string | null): Promise<RequestAuthorization> => {
+    const decision = await gate.decideWithoutPresentation(policy, { via: 'monitor', reason, requestKeyThumbprint });
+    return paid({ outcome: 'admit', via: 'monitor', decision, window: null, headers: { link: EARN_RECORD_LINK } });
   };
   const paid = async (admit: RequestAuthorization & { outcome: 'admit' }): Promise<RequestAuthorization> => {
     if (!o.payment) return admit;
@@ -149,7 +164,7 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
   const token = requestHeader(req, PRESENTATION_HEADER);
   if (!read.ok) {
     if (read.reason === 'signature_missing' && token === undefined) {
-      if (mode === 'monitor') return paid({ outcome: 'admit', via: 'monitor', decision: null, window: null, headers: { link: EARN_RECORD_LINK } });
+      if (mode === 'monitor') return monitorAdmit('presentation_required', null);
       return challenge('presentation_required');
     }
     return refuse(401, read.reason);
@@ -161,9 +176,24 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
     const presented = presentedRequestKey(req, token);
     const sig = await verifyRequestSignature(req, { nowSeconds: now, nonceStore: o.nonceStore, resolveKey: () => presented });
     if (!sig.ok) return refuse(401, sig.reason);
-    const decision = await gate.decide(policy, token, { requestKeyThumbprint: keyid, ...(o.approval ? { approval: o.approval } : {}) });
+    // The signature verified under the presented key, whose thumbprint is the keyid. A token this gate
+    // already decided (its app delivered it to the challenge's return address, or it was sent here
+    // before) is not decided again — that would refuse it as already used. Its recorded decision
+    // stands for the request signed by the key the presentation COMMITTED (the verified
+    // request_key_thumbprint recorded with the decision): never for another key, never for a token
+    // the gate did not decide, never after the presentation's own deadline, and nothing is claimed
+    // twice. Anything else is decided afresh (and a second decision of a used token blocks).
+    const recorded = await gate.recordedDecision(policy, token);
+    const reuse = recorded !== null && recorded.binding?.request_key_thumbprint === keyid;
+    const decision = reuse ? recorded : await gate.decide(policy, token, { requestKeyThumbprint: keyid, ...(o.approval ? { approval: o.approval } : {}) });
     const headers: Record<string, string> = decision.link ? { link: decision.link } : {};
     if (decision.decision !== 'allow') return refuse(403, decision.reasons[0] ?? 'blocked', decision, headers);
+    if (reuse) {
+      // The standing feed may have ended this presenter's handle or device since the decision.
+      const ended = gate.sessions.refusalsFor(decision.binding?.standing_handle ?? null,
+        decision.binding?.device?.bound === true ? decision.binding.device.device_ref : null, now);
+      if (ended.length > 0) return refuse(403, ended[0] as string);
+    }
     // A window opens only on a genuine allow (never on a monitor admission of what would block).
     let window: SessionWindow | null = null;
     let windowNotOpened: string | undefined;
@@ -184,12 +214,18 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
 
   // A later request: the signature alone, on a live window.
   const known = gate.sessions.keyFor(keyid);
-  if (!known) return mode === 'monitor' ? paid({ outcome: 'admit', via: 'monitor', decision: null, window: null, headers: { link: EARN_RECORD_LINK } }) : challenge('session_none');
+  if (!known) return mode === 'monitor' ? monitorAdmit('session_none', keyid) : challenge('session_none');
   const sig = await verifyRequestSignature(req, { nowSeconds: now, nonceStore: o.nonceStore, resolveKey: () => known });
   if (!sig.ok) return refuse(401, sig.reason);
   const found = gate.sessions.find(keyid, policy.slug, now);
-  if (!found.ok) return mode === 'monitor' ? paid({ outcome: 'admit', via: 'monitor', decision: null, window: null, headers: { link: EARN_RECORD_LINK } }) : challenge(found.reason);
-  return paid({ outcome: 'admit', via: 'window', decision: null, window: found.window, headers: mode === 'monitor' ? { link: EARN_RECORD_LINK } : {} });
+  if (!found.ok) return mode === 'monitor' ? monitorAdmit(found.reason, keyid) : challenge(found.reason);
+  if (mode === 'monitor') {
+    const decision = await gate.decideWithoutPresentation(policy, {
+      via: 'window', reason: `window: live, opened by presentation ${found.window.presentation_id}`, requestKeyThumbprint: keyid, windowPresentationId: found.window.presentation_id,
+    });
+    return paid({ outcome: 'admit', via: 'window', decision, window: found.window, headers: { link: EARN_RECORD_LINK } });
+  }
+  return paid({ outcome: 'admit', via: 'window', decision: null, window: found.window, headers: {} });
 }
 
 /**

@@ -1,0 +1,246 @@
+/**
+ * The SDK's signed-fetch example, run against the real service's stock request-bound resource with
+ * the challenge's return address on.
+ *
+ * The callback is the README's: `present: (env, { requestKey }) => institutions.respondToChallenge(env,
+ * { privateKeyHex, rpcUrl, requestKey })`. Here the burn and the relay's issuance are a fixture (a
+ * token signed by a test issuer, as every other suite in this repo does), and the rest is the SDK's
+ * own code: `createSignedFetch` signs, verifies the gate's challenge, retries with the presentation
+ * and the request key, and `deliverPresentation` sends the token to the challenge's return address
+ * exactly as `respondToChallenge` does after the burn. The SDK no longer needs to skip that delivery:
+ * one presentation is decided once, and its signed retry reuses the decision.
+ */
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http, { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import {
+  challengeReturnUrl, createMemorySeenStore, createSignedFetch, deliverPresentation, generateRequestKey, signRequest,
+  type ChallengeEnvelope, type PresentationDelivery, type RequestKey,
+} from '@provian/agent-sdk';
+import { Gate, generateGateKey } from '../gate.js';
+import { requestBoundSession } from '../examples/index.js';
+import { createGateService } from '../service.js';
+import { SessionRegistry } from '../sessions.js';
+import { StandingFeedSubscriber, createMemoryFeedCursorStore } from '../standing-feed.js';
+import { FeedFixture } from '../illustrative/feed-fixture.js';
+import { DOMAIN, forgeReputationToken, makeIssuer, makePresenter, type Issuer, type Presenter } from '../illustrative/forge.js';
+import { establishedPresenter, freshPresenter, ILLUSTRATIVE_NOW as NOW } from '../illustrative/presenters.js';
+import type { Decision } from '../types.js';
+
+const policy = requestBoundSession;
+const RESOURCE = `https://${DOMAIN}/gates/${policy.slug}/resource`;
+const HANDLE = 'handle_signed_fetch_0001';
+const DEVICE = { bound: true, scheme: 'tpm2_quote', non_exportability: 'attested', device_ref: 'devref_signed_fetch_0001', continuity_days: 30, witnessed_share_bps: 10_000, bound_via: 'registration' };
+/** A public address for the gate's name: the SDK egress guard resolves it, the bridge below carries the bytes. */
+const resolveHost = async (): Promise<string[]> => ['93.184.216.34'];
+
+const servers: Server[] = [];
+after(async () => { await Promise.all(servers.map((s) => new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); }))); });
+
+/** `fetch` for https://gate.example.com, carried to the service listening on loopback (Host kept). */
+function bridgeTo(port: number, calls: string[]): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.host !== DOMAIN) throw new Error(`unexpected host ${url.host}`);
+    const method = init?.method ?? 'GET';
+    calls.push(`${method} ${url.pathname}`);
+    const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined), host: url.host };
+    const raw = init?.body;
+    const body = raw == null ? undefined : typeof raw === 'string' ? raw : Buffer.from(raw as Uint8Array);
+    return new Promise<Response>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, method, path: `${url.pathname}${url.search}`, headers }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          const h = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) if (typeof v === 'string') h.set(k, v); else if (Array.isArray(v)) h.set(k, v.join(', '));
+          resolve(new Response(chunks.length > 0 ? Buffer.concat(chunks) : null, { status: res.statusCode ?? 500, headers: h }));
+        });
+      });
+      req.on('error', reject);
+      if (body !== undefined) req.write(body);
+      req.end();
+    });
+  }) as typeof fetch;
+}
+
+interface Rig {
+  readonly gate: Gate;
+  readonly issuer: Issuer;
+  readonly bridge: typeof fetch;
+  readonly calls: string[];
+  /** How many times `gate.decide` ran, and how many presentation ids the seen-store was asked to claim. */
+  readonly counts: { decides: number; claims: number };
+}
+
+async function rig(): Promise<Rig> {
+  const issuer = makeIssuer();
+  const sessions = new SessionRegistry({ requireFeed: true });
+  const feed = new FeedFixture(issuer, NOW);
+  await new StandingFeedSubscriber({ baseUrl: feed.baseUrl, jwks: () => issuer.jwks, registry: sessions, cursorStore: createMemoryFeedCursorStore(),
+    maxStalenessSeconds: 600, fetchFn: feed.fetch(), nowSeconds: () => NOW }).poll();
+  const counts = { decides: 0, claims: 0 };
+  const seen = createMemorySeenStore();
+  const gate = await Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW, sessions,
+    seenStore: { claim: (id, exp, now) => { counts.claims++; return seen.claim(id, exp, now); } } });
+  const decide = gate.decide.bind(gate);
+  gate.decide = (...args: Parameters<Gate['decide']>): Promise<Decision> => { counts.decides++; return decide(...args); };
+  const service = createGateService({ gate, policies: { [policy.slug]: policy }, nonceStore: createMemorySeenStore() });
+  const server = createServer((req, res) => { void service(req, res); });
+  servers.push(server);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const calls: string[] = [];
+  return { gate, issuer, bridge: bridgeTo((server.address() as AddressInfo).port, calls), calls, counts };
+}
+
+/** The relay's issuance after the burn (the fixture): a presentation that committed `requestKey`. */
+function issued(r: Rig, env: ChallengeEnvelope, requestKey: RequestKey, presenter: Presenter, facts: Record<string, number>): string {
+  return forgeReputationToken({ issuer: r.issuer, presenter, nowSeconds: NOW, facts,
+    challenge: { audience: env.audience, challenge: env.challenge, expiresAt: env.expiresAt as number, predicates: env.predicates ?? [], disclosures: env.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } },
+    extraPayload: { request_key_thumbprint: requestKey.thumbprint, standing_handle: HANDLE, device: DEVICE, session_content: 'clean' } });
+}
+
+/**
+ * The README's signed fetch. `present` stands in for `institutions.respondToChallenge(env, { …, requestKey })`:
+ * the fixture burns and issues, then — when `deliver` — the SDK's own `deliverPresentation` sends the token
+ * to the challenge's return address, as respondToChallenge does, before the token is handed back.
+ */
+function readmeSignedFetch(r: Rig, o: { deliver: boolean; facts: Record<string, number>; presenter?: Presenter; requestKey?: RequestKey }) {
+  const requestKey = o.requestKey ?? generateRequestKey();
+  const presenter = o.presenter ?? makePresenter();
+  const state = { presentations: 0, delivery: null as PresentationDelivery | null, envelope: null as ChallengeEnvelope | null, token: '' };
+  const fetchSigned = createSignedFetch({
+    requestKey,
+    present: async (env, { requestKey: key }) => {
+      state.presentations++;
+      state.envelope = env;
+      state.token = issued(r, env, key, presenter, o.facts);
+      if (o.deliver && challengeReturnUrl(env) !== null) state.delivery = await deliverPresentation(env, state.token, { fetchFn: r.bridge, resolveHost });
+      return { token: state.token };
+    },
+    fetchRequesterKeys: async () => [r.gate.key.publicJwk],
+    fetchFn: r.bridge, resolveHost, nowSeconds: () => NOW,
+  });
+  return { fetchSigned, state, requestKey };
+}
+
+/** A request to the resource signed by `key`, carrying `token` and `key`'s public half (the SDK's retry shape). */
+async function signedRetry(r: Rig, token: string, key: RequestKey): Promise<Response> {
+  const url = new URL(RESOURCE);
+  const headers = signRequest({ method: 'GET', authority: url.host, path: url.pathname, headers: {
+    'provian-presentation': token, 'provian-request-key': Buffer.from(JSON.stringify(key.publicJwk)).toString('base64url'),
+  } }, key, { created: NOW });
+  return r.bridge(RESOURCE, { method: 'GET', headers });
+}
+
+const GOOD = { ...establishedPresenter().facts, 'standing.adverse_events': 0, 'standing.adverse_events_365d': 0, 'standing.bond_expired': 0 };
+
+test('the README signed fetch with the return address on: ONE presentation, the resource served, and the window opened', async () => {
+  const r = await rig();
+  const { fetchSigned, state } = readmeSignedFetch(r, { deliver: true, facts: GOOD });
+  const res = await fetchSigned(RESOURCE);
+  const body = await res.json() as { admitted?: boolean; via?: string; window?: { expires_at: number } | null; decision?: Decision };
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.equal(body.admitted, true);
+  assert.equal(body.via, 'presentation');
+  assert.ok(body.window, 'a genuine allow opens the window, as a first decision does');
+  // The challenge named the return address, and the SDK's delivery reached it and was decided there.
+  assert.equal(challengeReturnUrl(state.envelope as ChallengeEnvelope), `https://${DOMAIN}/gates/${policy.slug}/decide`);
+  assert.equal(state.delivery?.delivered, true);
+  assert.equal(state.delivery?.delivered === true ? state.delivery.status : 0, 200);
+  // One presentation, decided once, claimed once; the signed retry reused that decision.
+  assert.equal(state.presentations, 1);
+  assert.equal(r.counts.decides, 1);
+  assert.equal(r.counts.claims, 1);
+  assert.deepEqual(r.calls, [`GET /gates/${policy.slug}/resource`, `POST /gates/${policy.slug}/decide`, `GET /gates/${policy.slug}/resource`]);
+  assert.equal(body.decision?.presentation?.id, (state.delivery?.delivered === true ? state.delivery.answer as Decision : null)?.presentation?.id);
+  // The next request rides the window: nothing presented, nothing decided.
+  const later = await fetchSigned(RESOURCE);
+  assert.equal(later.status, 200);
+  assert.equal(((await later.json()) as { via?: string }).via, 'window');
+  assert.equal(state.presentations, 1);
+  assert.equal(r.counts.decides, 1);
+});
+
+test('the same signed fetch when the SDK does not deliver first: decided at the resource, once', async () => {
+  const r = await rig();
+  const { fetchSigned, state } = readmeSignedFetch(r, { deliver: false, facts: GOOD });
+  const res = await fetchSigned(RESOURCE);
+  const body = await res.json() as { via?: string; window?: unknown };
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.equal(body.via, 'presentation');
+  assert.ok(body.window);
+  assert.equal(state.presentations, 1);
+  assert.equal(state.delivery, null);
+  assert.equal(r.counts.decides, 1);
+  assert.equal(r.counts.claims, 1);
+});
+
+test('RED — the delivered token signed by a different request key is refused; the committed key still gets it', async () => {
+  const r = await rig();
+  const keyA = generateRequestKey(); const keyB = generateRequestKey();
+  // The gate's 401 hands out the challenge; the presenter presents with key A and the app delivers.
+  const first = await r.bridge(RESOURCE, { method: 'GET' });
+  assert.equal(first.status, 401);
+  const env = ((await first.json()) as { challenge: ChallengeEnvelope }).challenge;
+  const token = issued(r, env, keyA, makePresenter(), GOOD);
+  const delivery = await deliverPresentation(env, token, { fetchFn: r.bridge, resolveHost });
+  assert.equal(delivery.delivered && delivery.status, 200);
+  // Key B carries the very same token: never a reuse; decided again, it is refused as already answered.
+  const stolen = await signedRetry(r, token, keyB);
+  const stolenBody = await stolen.json() as Decision;
+  assert.equal(stolen.status, 403);
+  assert.ok(stolenBody.reasons.includes('challenge: already answered'), JSON.stringify(stolenBody.reasons));
+  assert.equal(r.gate.sessions.keyFor(keyB.thumbprint), null, 'no window for the other key');
+  // Key A, the committed key, reuses the recorded allow (nothing consumed by B's attempt).
+  const owner = await signedRetry(r, token, keyA);
+  assert.equal(owner.status, 200);
+  assert.equal(((await owner.json()) as { via?: string }).via, 'presentation');
+  assert.equal(r.counts.claims, 1, 'the presentation id was claimed once, at the delivery');
+});
+
+test('RED — a token the gate never decided is decided normally, not reused', async () => {
+  const r = await rig();
+  const key = generateRequestKey();
+  const first = await r.bridge(RESOURCE, { method: 'GET' });
+  const env = ((await first.json()) as { challenge: ChallengeEnvelope }).challenge;
+  const token = issued(r, env, key, makePresenter(), GOOD);
+  assert.equal(await r.gate.recordedDecision(policy, token), null);
+  const res = await signedRetry(r, token, key);
+  assert.equal(res.status, 200);
+  assert.equal(r.counts.decides, 1, 'the resource decided it');
+  assert.equal(r.counts.claims, 1);
+  // Now it is decided, and recorded for that key.
+  assert.equal((await r.gate.recordedDecision(policy, token))?.binding?.request_key_thumbprint, key.thumbprint);
+});
+
+test('RED — a block stays a block on the signed retry: 403 with the recorded decision, not a second one', async () => {
+  const r = await rig();
+  const { fetchSigned, state } = readmeSignedFetch(r, { deliver: true, facts: { ...freshPresenter().facts } });
+  const res = await fetchSigned(RESOURCE);
+  const body = await res.json() as Decision;
+  assert.equal(res.status, 403);
+  assert.equal(state.delivery?.delivered === true ? state.delivery.status : 0, 403);
+  const recorded = (state.delivery?.delivered === true ? state.delivery.answer : null) as Decision;
+  assert.equal(recorded.decision, 'block');
+  // The very decision the delivery got (same instant, same reasons) — never "already answered".
+  assert.deepEqual(body, recorded);
+  assert.ok(!body.reasons.includes('challenge: already answered'));
+  assert.equal(r.counts.decides, 1);
+  assert.equal(state.presentations, 1);
+});
+
+test('RED — after the presentation\'s own deadline the recorded decision is not reused', async () => {
+  const r = await rig();
+  let now = NOW;
+  const gate = await Gate.create({ domain: DOMAIN, key: r.gate.key, jwks: r.issuer.jwks, relayVerify: false, nowSeconds: () => now });
+  const key = generateRequestKey();
+  const env = await gate.issueChallenge(policy);
+  const token = issued(r, env, key, makePresenter(), GOOD);
+  assert.equal((await gate.decide(policy, token)).decision, 'allow');
+  assert.equal((await gate.recordedDecision(policy, token))?.decision, 'allow');
+  now = NOW + 300 + 61; // the forged presentation's exp is iat + 300; the challenge (900 s) is still live
+  assert.equal(await gate.recordedDecision(policy, token), null);
+  assert.equal((await gate.priorAnswer(policy, token))?.decision, 'allow', 'the answer itself is still on record for the page');
+});
