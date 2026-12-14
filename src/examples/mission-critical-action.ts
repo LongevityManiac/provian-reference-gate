@@ -37,6 +37,7 @@
  * `attestation` names the root, the measurement and the region your fleet runs; the defaults are
  * the illustrative fixture's (a GCE Confidential VM under the pinned Google root, in us-central1).
  */
+import { sha256Tagged } from '../canonical.js';
 import type { GatePolicy, Predicate, VerifiedView } from '../types.js';
 import { standingValue } from '../policy.js';
 
@@ -74,6 +75,8 @@ export function missionCriticalAction(attestation: AttestationFacts = ILLUSTRATI
   ];
   return {
     slug: 'mission-critical-action',
+    // The rules close over `attestation`: it is part of the revision.
+    revision: `mission-critical-action@1:${sha256Tagged(attestation)}`,
     name: 'Mission-critical action',
     action: 'Authorize an action that cannot be taken back (sign a release, run a privileged job, provision a machine)',
     description:

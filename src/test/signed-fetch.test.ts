@@ -28,6 +28,10 @@ import { DOMAIN, forgeReputationToken, makeIssuer, makePresenter, type Issuer, t
 import { establishedPresenter, freshPresenter, ILLUSTRATIVE_NOW as NOW } from '../illustrative/presenters.js';
 import type { Decision, EnforcementMode, GatePolicy } from '../types.js';
 import { createMemoryGateStateStore } from '../state-store.js';
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { authorizeRequest } from '../challenge-response.js';
 import { forgeApprovalReceipt } from '../illustrative/approval-fixture.js';
 import { fakeRelayFetch } from '../illustrative/forge.js';
@@ -309,7 +313,7 @@ test('RED — an allow a gate-written approval admitted is single-use: never reu
 });
 
 test('an early refusal recorded at the return address stands at the resource too: 403 with that decision, not a second one', async () => {
-  const refusing = fakeRelayFetch(() => ({ json: { valid: false, reason: 'burn_not_recorded' } }));
+  const refusing = fakeRelayFetch(() => ({ json: { valid: false, reason: 'reputation_payload_mismatch' } }));
   const r = await rig({ relayFetch: refusing });
   const key = generateRequestKey();
   const env = await r.gate.issueChallenge(policy);
@@ -317,7 +321,7 @@ test('an early refusal recorded at the return address stands at the resource too
   const delivered = await deliverPresentation(env, token, { fetchFn: r.bridge, resolveHost });
   assert.equal(delivered.delivered && delivered.status, 403);
   const recorded = (delivered.delivered ? delivered.answer : null) as Decision;
-  assert.deepEqual(recorded.reasons, ['relay verify: burn_not_recorded']);
+  assert.deepEqual(recorded.reasons, ['relay verify: reputation_payload_mismatch']);
   const res = await signedRetry(r, token, key);
   assert.equal(res.status, 403);
   assert.deepEqual(await res.json(), recorded);
@@ -367,4 +371,69 @@ test('RED — a recorded decision is reused only under the policy as it now stan
     const r = await authorizeRequest(g, changed, signedReq(), { nonceStore: nonces });
     assert.ok(r.outcome === 'respond' && r.response.status === 403, `${label}: ${JSON.stringify(r)}`);
   }
+});
+
+/** A request-bound session decided by one gate, then read by a restarted gate over the same stores. */
+async function decidedThenRestarted(o: { policy: GatePolicy; jwksAfter?: 'same' | 'withdrawn' }) {
+  const issuer = makeIssuer(); const key = generateGateKey('k1');
+  const state = createMemoryGateStateStore(); const seen = createMemorySeenStore();
+  const make = (jwks: typeof issuer.jwks): Promise<Gate> => Gate.create({ domain: DOMAIN, key, jwks, relayVerify: false, nowSeconds: () => NOW,
+    stateStore: state, seenStore: seen, sessions: new SessionRegistry({ requireFeed: false }), fetchFn: async () => { throw new Error('no network'); } });
+  const first = await make(issuer.jwks);
+  const rk = generateRequestKey();
+  const env = await first.issueChallenge(o.policy);
+  const token = forgeReputationToken({ issuer, presenter: makePresenter(), nowSeconds: NOW, facts: GOOD,
+    challenge: { audience: env.audience, challenge: env.challenge, expiresAt: env.expiresAt as number, predicates: env.predicates ?? [], requester: { type: 'domain', id: DOMAIN } },
+    extraPayload: { request_key_thumbprint: rk.thumbprint, standing_handle: HANDLE, device: DEVICE, session_content: 'clean' } });
+  assert.equal((await first.decide(o.policy, token)).decision, 'allow');
+  // A rotation that withdrew the key the presentation was signed under: a different key under another kid.
+  const after = o.jwksAfter === 'withdrawn' ? makeIssuer('provian-k2').jwks : issuer.jwks;
+  const url = new URL(RESOURCE);
+  const req = { method: 'GET', authority: url.host, path: url.pathname, headers: { 'provian-presentation': token, 'provian-request-key': Buffer.from(JSON.stringify(rk.publicJwk)).toString('base64url') } };
+  return { first, make: () => make(after), token, signed: () => ({ ...req, headers: signRequest(req, rk, { created: NOW }) }) };
+}
+
+test('RED — a decision signed under a presentation key the gate no longer trusts is not reused', async () => {
+  const same = await decidedThenRestarted({ policy, jwksAfter: 'same' });
+  const g1 = await same.make();
+  assert.ok(await g1.recordedDecision(policy, same.token), 'the twin: the same keys after the restart reuse it');
+  const ok = await authorizeRequest(g1, policy, same.signed(), { nonceStore: createMemorySeenStore() });
+  assert.ok(ok.outcome === 'admit' && ok.via === 'presentation', JSON.stringify(ok));
+  const withdrawn = await decidedThenRestarted({ policy, jwksAfter: 'withdrawn' });
+  const g2 = await withdrawn.make();
+  assert.equal(await g2.recordedDecision(policy, withdrawn.token), null);
+  const r = await authorizeRequest(g2, policy, withdrawn.signed(), { nonceStore: createMemorySeenStore() });
+  assert.ok(r.outcome === 'respond' && r.response.status === 403, JSON.stringify(r));
+});
+
+test('RED — a rule that closes over a value: without a revision, reuse stays inside the process and the object that decided', async () => {
+  // The same source, different behavior: only the closed-over limit differs.
+  const withoutRevision = (p: GatePolicy): GatePolicy => { const { revision: _r, ...rest } = p; return rest; };
+  const withMax = (n: number, revision?: string): GatePolicy => ({ ...withoutRevision(policy), slug: 'with-max', ...(revision !== undefined ? { revision } : {}),
+    standing: (view) => ((view.standing['standing.adverse_events'] ?? 0) > n ? ['too many adverse events'] : []) });
+  const gate = await Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: makeIssuer().jwks, relayVerify: false, nowSeconds: () => NOW });
+  const lenient = withMax(1000); const strict = withMax(-1);
+  assert.equal(gate.policyFingerprint(lenient), gate.policyFingerprint(lenient), 'the same object in this process');
+  assert.notEqual(gate.policyFingerprint(lenient), gate.policyFingerprint(strict), 'equal source, different closure: never the same');
+  assert.notEqual(gate.policyFingerprint(lenient), gate.policyFingerprint(withMax(1000)), 'a restart rebuilds the object: no reuse');
+  // With a revision the author keeps, the fingerprint is shared across objects and processes, and moves with it.
+  assert.equal(gate.policyFingerprint(withMax(1000, 'with-max@1000')), gate.policyFingerprint(withMax(1000, 'with-max@1000')));
+  assert.notEqual(gate.policyFingerprint(withMax(1000, 'with-max@1000')), gate.policyFingerprint(withMax(-1, 'with-max@-1')));
+  // Another process: a revision gives the same fingerprint there; no revision never does.
+  const here = { rev: gate.policyFingerprint(requestBoundSession), none: gate.policyFingerprint(withoutRevision(requestBoundSession)) };
+  const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const script = `
+    const { Gate, generateGateKey } = await import(${JSON.stringify(path.join(dist, 'gate.js'))});
+    const { requestBoundSession } = await import(${JSON.stringify(path.join(dist, 'examples', 'index.js'))});
+    const g = await Gate.create({ domain: 'gate.example.com', key: generateGateKey('k1'), jwks: [{ kty: 'OKP', crv: 'Ed25519', kid: 'x', x: 'x' }], relayVerify: false });
+    console.log(JSON.stringify({ rev: g.policyFingerprint(requestBoundSession), none: g.policyFingerprint({ ...requestBoundSession, revision: undefined }) }));`;
+  const there = JSON.parse((await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script])).stdout) as typeof here;
+  assert.equal(there.rev, here.rev, 'a stock policy (it carries a revision) is the same policy in another process');
+  assert.notEqual(there.none, here.none, 'without a revision, another process never reuses');
+  // End to end: decided under the lenient object; the strict one after a "restart" is decided afresh.
+  const run = await decidedThenRestarted({ policy: lenient });
+  const g = await run.make();
+  assert.equal(await g.recordedDecision(strict, run.token), null);
+  const r = await authorizeRequest(g, strict, run.signed(), { nonceStore: createMemorySeenStore() });
+  assert.ok(r.outcome === 'respond' && r.response.status === 403, JSON.stringify(r));
 });

@@ -34,6 +34,7 @@ import { standingValue } from '../policy.js';
 
 export const paymentRail: GatePolicy = {
   slug: 'payment-rail',
+  revision: 'payment-rail@1',
   name: 'Payment-rail commitment',
   action: 'Enable instant settlement for a payee',
   description:

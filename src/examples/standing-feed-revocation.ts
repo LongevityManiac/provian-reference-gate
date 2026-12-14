@@ -15,6 +15,7 @@ import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
 export const standingFeedRevocation: GatePolicy = {
   slug: 'standing-feed-revocation',
+  revision: 'standing-feed-revocation@1',
   name: 'Standing-feed revocation',
   action: 'Keep an agent’s long-lived session open only while its standing holds',
   description:

@@ -39,6 +39,7 @@ import { standingValue } from '../policy.js';
 
 export const counterpartyOnboarding: GatePolicy = {
   slug: 'counterparty-onboarding',
+  revision: 'counterparty-onboarding@1',
   name: 'Counterparty onboarding',
   action: 'Let an agent this system has never met act for the first time',
   description:

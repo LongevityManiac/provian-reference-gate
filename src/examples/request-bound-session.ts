@@ -13,6 +13,7 @@ import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
 export const requestBoundSession: GatePolicy = {
   slug: 'request-bound-session',
+  revision: 'request-bound-session@1',
   name: 'Request-bound session',
   action: 'Serve an agent an API session over many signed requests',
   description:

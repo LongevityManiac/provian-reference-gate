@@ -15,6 +15,7 @@ import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
 export const graduatedEnforcement: GatePolicy = {
   slug: 'graduated-enforcement',
+  revision: 'graduated-enforcement@1',
   name: 'Graduated enforcement',
   action: 'Change where an agent’s earnings pay out',
   description:

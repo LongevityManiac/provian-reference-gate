@@ -22,6 +22,7 @@ import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
 export const deviceBoundAccess: GatePolicy = {
   slug: 'device-bound-access',
+  revision: 'device-bound-access@1',
   name: 'Device-bound access',
   action: 'Let an agent operate a production control plane from one known machine',
   description:

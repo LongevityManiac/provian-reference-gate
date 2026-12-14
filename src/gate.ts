@@ -146,6 +146,15 @@ export interface GateOptions {
   readonly stateStore?: GateStateStore;
 }
 
+/** This process's identity, and a random identity per policy object (for policies with no revision). */
+const PROCESS_IDENTITY = randomBytes(16).toString('hex');
+const OBJECT_IDENTITIES = new WeakMap<object, string>();
+function objectIdentity(o: object): string {
+  let id = OBJECT_IDENTITIES.get(o);
+  if (id === undefined) { id = randomBytes(16).toString('hex'); OBJECT_IDENTITIES.set(o, id); }
+  return id;
+}
+
 /** A token's payload read from its compact form: for a reputation token, the payload under Provian's
  *  signature, never the unsigned copy a full token repeats beside it. Unverified until `decide` runs. */
 function compactPayload(token: string): Record<string, unknown> | null {
@@ -175,6 +184,27 @@ function presentationExpiry(token: string): number | null {
  * listed here is not recorded: an unrecorded refusal only leaves the page waiting.
  */
 const RECORDED_LOCAL_REASONS: readonly string[] = ['expired'];
+
+/**
+ * The relay's refusals (`POST /v1/present/verify` → 200 `{ valid: false, reason }`) that become the
+ * challenge's answer: the ones about the token itself — its shape, its signatures and keys, its
+ * binding to this challenge, its deadline, its answers. Not listed, so never recorded: the relay's
+ * on-chain and record checks (`pe_fact_proof_onchain_invalid`, `disclosure_record_invalid`), which it
+ * also reports when its own Base read fails; `not_yet_valid` (a clock); and any reason this gate does
+ * not know. Those block, record nothing, and the presenter can send the same token again.
+ */
+const RECORDED_RELAY_REASONS: readonly string[] = [
+  'malformed', 'unsupported_version', 'tier_mismatch', 'missing_binding_fields', 'audience_mismatch', 'challenge_mismatch',
+  'expired', 'window_too_long', 'bad_presenter_pop', 'presenter_address_mismatch',
+  'reputation_not_signed', 'reputation_jws_malformed', 'reputation_jws_unsupported_alg', 'reputation_jws_wrong_typ',
+  'reputation_jws_unknown_kid', 'reputation_jws_bad_signature', 'reputation_jws_issuer_mismatch', 'reputation_payload_mismatch',
+  'pe_fact_no_claims', 'pe_fact_not_cosigned', 'pe_fact_cosign_malformed', 'pe_fact_cosign_unsupported_alg', 'pe_fact_cosign_wrong_typ',
+  'pe_fact_cosign_unknown_kid', 'pe_fact_cosign_bad_signature', 'pe_fact_cosign_issuer_mismatch', 'pe_fact_cosign_payload_mismatch',
+  'pe_fact_no_proofs', 'pe_fact_claim_proof_mismatch', 'pe_fact_too_many_claims', 'pe_fact_duplicate_claim',
+  'predicates_unanswered', 'disclosures_unanswered', 'disclosures_require_reputation_tier', 'standing_withheld',
+  'predicates_require_reputation_tier', 'presenter_mismatch', 'challenge_expired', 'requester_mismatch',
+  'device_binding_required', 'request_key_mismatch', 'gate_facts_mismatch',
+];
 
 /** What a requester's page reads while it waits: still waiting, or the decision. */
 export type ChallengeStatus =
@@ -363,19 +393,38 @@ export class Gate {
     const a = await this.state.getAnswer(nonce, this.now());
     if (!a || a.decision.policy !== policy.slug || a.token_sha256 !== tokenSha256(token)) return null;
     // Decided under the policy exactly as it now stands (rules, settings and mode), or not reused.
-    return a.policy_sha256 === this.policyFingerprint(policy) ? a.decision : null;
+    if (a.policy_sha256 !== this.policyFingerprint(policy)) return null;
+    // And still Provian's under the keys this gate trusts now: a presentation key withdrawn since the
+    // decision (absent from the gate's current key set) ends reuse.
+    const c = await this.state.getChallenge(nonce, this.now());
+    if (!c || !(await this.answersChallenge(token, c.envelope))) return null;
+    return a.decision;
   }
 
   /**
-   * The policy as it stands for a decision: its questions, named disclosures, settings, the code of
-   * its rules, its action class's current mode and this gate. A recorded decision is reused only under
-   * the same fingerprint: after a restart with a tightened predicate, a removed opt-out or changed
-   * rule code, or after a mode change, the same token is decided afresh (and, already used, refused).
+   * The policy as it stands for a decision. A recorded decision is reused only under the same
+   * fingerprint, so after any change below the same token is decided afresh (and, already used,
+   * refused). It covers the policy's data — questions, named disclosures, settings — the action
+   * class's current mode, this gate, and the rules. Rule FUNCTIONS cannot be fingerprinted soundly
+   * (their source does not show the values they close over), so the rules count through:
+   *
+   *   `revision`   the author's revision string, which must change whenever the policy's behavior
+   *                does. With one, the fingerprint is the same in every process and on every instance:
+   *                a decision is reused across restarts and instances.
+   *   no revision  this process and this policy object: a random identity drawn per object in this
+   *                process. A decision is reused only inside the process that made it, never after a
+   *                restart or on another instance.
+   *
+   * The source of the rule functions is included as well, so changed code never matches even under a
+   * stale revision.
    */
   policyFingerprint(policy: GatePolicy): string {
     const code = (f: unknown): string | null => (typeof f === 'function' ? f.toString() : null);
+    const rulesIdentity = typeof policy.revision === 'string' && policy.revision.length > 0
+      ? { revision: policy.revision }
+      : { process: PROCESS_IDENTITY, object: objectIdentity(policy) };
     return sha256Tagged({
-      v: 1, gate: this.domain, slug: policy.slug, action: policy.action, predicates: policy.predicates, disclosures: policy.disclosures ?? [],
+      v: 2, rules_identity: rulesIdentity, gate: this.domain, slug: policy.slug, action: policy.action, predicates: policy.predicates, disclosures: policy.disclosures ?? [],
       session_content: policy.sessionContent ?? 'step_up', require_device_binding: policy.requireDeviceBinding === true,
       action_class: actionClassOf(policy), step_up_scope: policy.stepUpScope ?? null, step_up_approvers: policy.stepUpApprovers ?? null,
       mode: this.modeOf(policy),
@@ -518,8 +567,12 @@ export class Gate {
         return this.block(policy, [`relay verify: ${why}`], null, [], null, { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' });
       }
       if (r.status !== 'valid') {
-        // The relay's definite refusal of this token (HTTP 200, valid: false, a reason).
-        return early([`relay verify: ${typeof relay?.reason === 'string' ? relay.reason : 'refused'}`], { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' });
+        // The relay's refusal of this token (HTTP 200, valid: false, a reason). It is recorded as the
+        // challenge's answer only for a reason that is about the token itself; any other may clear.
+        const reason = typeof relay?.reason === 'string' ? relay.reason : 'refused';
+        const verification: VerificationRecord = { relay: relayStatus, local: 'not_run', onchain_checked: false, replay: 'n/a' };
+        if (!RECORDED_RELAY_REASONS.includes(reason)) return this.block(policy, [`relay verify: ${reason}`], null, [], null, verification);
+        return early([`relay verify: ${reason}`], verification);
       }
     }
 

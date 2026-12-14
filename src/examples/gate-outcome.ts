@@ -13,6 +13,7 @@ import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
 export const gateOutcome: GatePolicy = {
   slug: 'gate-outcome',
+  revision: 'gate-outcome@1',
   name: 'Gate outcome',
   action: 'Let an agent run a delivery job, then report how it went',
   description:

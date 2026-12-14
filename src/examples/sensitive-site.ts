@@ -31,6 +31,7 @@
  * `credential` names the digest and issuer root your site requires; the defaults are the
  * illustrative fixture's credential.
  */
+import { sha256Tagged } from '../canonical.js';
 import type { CanonicalDisclosureRequest, DisclosureAnswer } from '@provian/agent-sdk';
 import type { GatePolicy, VerifiedView } from '../types.js';
 import { describeDisclosure, standingValue } from '../policy.js';
@@ -75,6 +76,8 @@ export function sensitiveSite(credential: NamedCredential = ILLUSTRATIVE_CREDENT
   const request = credentialRequest(credential);
   return {
     slug: 'sensitive-site',
+    // The rules close over `credential`: it is part of the revision.
+    revision: `sensitive-site@1:${sha256Tagged(credential)}`,
     name: 'Sensitive site',
     action: 'Admit an agent to a site that requires a specific credential',
     description:

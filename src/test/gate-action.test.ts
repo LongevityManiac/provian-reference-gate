@@ -230,4 +230,10 @@ test('RED — buildGateAction refuses anything the relay would refuse; the exact
     assert.throws(() => buildGateAction({ ...base, fields: {}, nowSeconds }), malformed, String(nowSeconds));
   }
   assert.ok(buildGateAction({ ...base, fields: {}, nowSeconds: 1 }));
+  // Only exp unsafe: iat is a safe integer near 2^53, and iat + 3600 is not (a plain integer check passed it).
+  const nearTop = 2 ** 53 - 100;
+  assert.equal(Number.isSafeInteger(nearTop), true);
+  assert.equal(Number.isSafeInteger(nearTop + 3600), false);
+  assert.equal(Number.isInteger(nearTop + 3600), true, 'what the earlier check accepted');
+  assert.throws(() => buildGateAction({ ...base, fields: {}, nowSeconds: nearTop, ttlSeconds: 3600 }), malformed);
 });

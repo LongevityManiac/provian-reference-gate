@@ -15,6 +15,7 @@ import { standingValue } from '../policy.js';
 
 export const repositoryMerge: GatePolicy = {
   slug: 'repository-merge',
+  revision: 'repository-merge@1',
   name: 'Repository merge gate',
   action: 'Merge a pull request authored by an agent',
   description:

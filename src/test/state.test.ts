@@ -151,15 +151,15 @@ test('RED — the in-memory store loses everything across a restart and between 
 
 test('an early refusal of a genuine token is the challenge\'s answer: the page shows it and the same token gets the 409', async () => {
   const w = world(); const b = directoryBackend();
-  const refusing = fakeRelayFetch(() => ({ status: 200, json: { valid: false, reason: 'burn_not_recorded' } }));
+  const refusing = fakeRelayFetch(() => ({ status: 200, json: { valid: false, reason: 'reputation_payload_mismatch' } }));
   const gate = await gateOver(w, b, { relayVerify: true, fetchFn: refusing });
   const base = await serve(gate);
   const env = await gate.issueChallenge(policy);
   const token = tokenFor(w, env);
   const first = await post(base, token);
   assert.equal(first.status, 403);
-  assert.deepEqual((first.body as unknown as Decision).reasons, ['relay verify: burn_not_recorded']);
-  assert.deepEqual((await status(base, env.challenge)).body, { state: 'decided', decision: 'block', reasons: ['relay verify: burn_not_recorded'], scope: 'none' });
+  assert.deepEqual((first.body as unknown as Decision).reasons, ['relay verify: reputation_payload_mismatch']);
+  assert.deepEqual((await status(base, env.challenge)).body, { state: 'decided', decision: 'block', reasons: ['relay verify: reputation_payload_mismatch'], scope: 'none' });
   const repeat = await post(base, token);
   assert.equal(repeat.status, 409);
   assert.equal(repeat.body.decision, 'block');
@@ -292,6 +292,34 @@ test('RED — only the relay\'s definite refusal is final: every answer without 
   }
   good = true;
   assert.equal((await gate.decide(policy, token)).decision, 'allow');
+});
+
+test('RED — a relay refusal is final only when it is about the token: on-chain, record, clock and unknown reasons record nothing', async () => {
+  const w = world(); const b = directoryBackend();
+  let reason = '';
+  let good = false;
+  const relay = (async (input: string | URL | Request, init?: RequestInit) => good
+    ? fakeRelayFetch((body) => ({ json: relayShapedAnswer(body.token as string) }))(input, init)
+    : fakeRelayFetch(() => ({ json: { valid: false, reason } }))(input, init)) as typeof fetch;
+  const gate = await gateOver(w, b, { relayVerify: true, fetchFn: relay });
+  const env = await gate.issueChallenge(policy);
+  const token = tokenFor(w, env);
+  // The relay reports its own failed Base read as an invalid proof or record: never final here.
+  for (const r of ['pe_fact_proof_onchain_invalid', 'disclosure_record_invalid', 'not_yet_valid', 'a_reason_this_gate_does_not_know']) {
+    reason = r;
+    const d = await gate.decide(policy, token);
+    assert.deepEqual(d.reasons, [`relay verify: ${r}`], r);
+    assert.equal((await gate.challengeStatus(policy, env.challenge))?.state, 'waiting', r);
+    assert.equal(await gate.priorAnswer(policy, token), null, r);
+  }
+  good = true;
+  assert.equal((await gate.decide(policy, token)).decision, 'allow', 'the resend is decided');
+  // A reason about the token itself is final (the twin of the loop above).
+  good = false; reason = 'reputation_jws_bad_signature';
+  const env2 = await gate.issueChallenge(policy);
+  const t2 = tokenFor(w, env2);
+  assert.equal((await gate.decide(policy, t2)).decision, 'block');
+  assert.equal((await gate.challengeStatus(policy, env2.challenge))?.state, 'decided');
 });
 
 test('an unreadable state store answers 503 and admits nothing; RED: the same requests with the store back answer normally', async () => {

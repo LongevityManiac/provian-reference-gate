@@ -10,6 +10,7 @@
  * (`executeIfApproved`). An action the agent altered fails: the gate's signature no longer holds,
  * and a receipt for one action never executes another.
  */
+import { sha256Tagged } from '../canonical.js';
 import type { GatePolicy, VerifiedView } from '../types.js';
 import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
@@ -33,6 +34,8 @@ export const ILLUSTRATIVE_TREASURER_WALLET = 'wallet_h_illustrative_treasurer';
 export function gateWrittenApproval(payment: PaymentRelease = ILLUSTRATIVE_PAYMENT): GatePolicy {
   return {
     slug: 'gate-written-approval',
+    // The rules close over `payment`: it is part of the revision.
+    revision: `gate-written-approval@1:${sha256Tagged(payment)}`,
     name: 'Gate-written two-person approval',
     action: 'Release a payment an agent requested',
     description:

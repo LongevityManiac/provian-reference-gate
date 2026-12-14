@@ -16,6 +16,7 @@ import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
 export const sessionContentCheck: GatePolicy = {
   slug: 'session-content-step-up',
+  revision: 'session-content-step-up@1',
   name: 'Session-content step-up',
   action: 'Apply a change an agent drafted in a session',
   description:
