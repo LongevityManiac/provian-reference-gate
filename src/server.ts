@@ -3,8 +3,13 @@
  *
  *   GET  /.well-known/provian-requester.json   the gate's identity (STEP 0)
  *   GET  /                                     the policies this gate runs, with their predicates
- *   POST /gates/<policy>/challenge             { presenter? }  →  { challenge }        (STEP 1)
+ *   POST /gates/<policy>/challenge             { presenter? }  →  { challenge, link, decide, status }  (STEP 1)
  *   POST /gates/<policy>/decide                { token, approval? } → Decision (200 allow / 403 block)
+ *                                              also the challenge's return address: the presenter's
+ *                                              app POSTs { token } here after the burn
+ *   GET  /gates/<policy>/status?challenge=<n>  waiting | the decision, for the requester's page
+ *   GET  /gates/<policy>/present               a page: the challenge as a QR code, updated with the
+ *                                              decision once the presenter's app sends the token
  *   ANY  /gates/<policy>/resource              the request-signed flow: 401/402 with a challenge,
  *                                              then a request-bound presentation, then a bound window
  *
@@ -21,7 +26,9 @@
  * from exactly that hostname.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { REQUESTER_WELL_KNOWN_PATH, createFileSeenStore } from '@provian/agent-sdk';
+import { REQUESTER_WELL_KNOWN_PATH, challengeLink, createFileSeenStore } from '@provian/agent-sdk';
+import QRCode from 'qrcode';
+import { presentPage } from './present-page.js';
 import { Gate } from './gate.js';
 import { createFileAdmissionLog, AdmissionLogError } from './admission.js';
 import path from 'node:path';
@@ -118,11 +125,12 @@ export async function main(): Promise<void> {
             ...(p.requireDeviceBinding ? { require_device_binding: true } : {}),
             ...(payments[p.slug] ? { payment: true } : {}),
             challenge: `POST /gates/${p.slug}/challenge`, decide: `POST /gates/${p.slug}/decide`, resource: `/gates/${p.slug}/resource`,
+            present: `GET /gates/${p.slug}/present`, status: `GET /gates/${p.slug}/status?challenge=<nonce>`,
           })),
         });
         return;
       }
-      const m = /^\/gates\/([a-z0-9-]+)\/(challenge|decide|resource)$/.exec(url.pathname);
+      const m = /^\/gates\/([a-z0-9-]+)\/(challenge|decide|resource|status|present)$/.exec(url.pathname);
       if (m) {
         const policy = policies[m[1] as string];
         if (!policy) { json(res, 404, { error: 'unknown policy' }); return; }
@@ -148,16 +156,39 @@ export async function main(): Promise<void> {
           res.end(text);
           return;
         }
+        if (m[2] === 'status') {
+          if (req.method !== 'GET') { json(res, 405, { error: 'GET only' }); return; }
+          const status = gate.challengeStatus(policy, url.searchParams.get('challenge') ?? '');
+          json(res, status ? 200 : 404, status ?? { error: 'unknown or expired challenge' });
+          return;
+        }
+        if (m[2] === 'present') {
+          if (req.method !== 'GET') { json(res, 405, { error: 'GET only' }); return; }
+          const challenge = gate.issueChallenge(policy);
+          const link = challengeLink(challenge);
+          const qrSvg = await QRCode.toString(link, { type: 'svg', errorCorrectionLevel: 'L', margin: 2 });
+          const html = presentPage({ gate: gate.domain, policy, link, qrSvg, nonce: challenge.challenge, expiresAt: challenge.expiresAt ?? null });
+          res.writeHead(200, {
+            'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(html),
+            'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          });
+          res.end(html);
+          return;
+        }
         if (req.method !== 'POST') { json(res, 405, { error: 'POST only' }); return; }
         const body = await readJson(req);
         if (m[2] === 'challenge') {
           const presenter = typeof body.presenter === 'string' && body.presenter.trim() ? body.presenter.trim() : undefined;
           const challenge = gate.issueChallenge(policy, presenter ? { presenter } : {});
-          json(res, 201, { challenge, decide: `/gates/${policy.slug}/decide` });
+          json(res, 201, { challenge, link: challengeLink(challenge), decide: `/gates/${policy.slug}/decide`, status: `/gates/${policy.slug}/status?challenge=${challenge.challenge}` });
           return;
         }
         const token = typeof body.token === 'string' ? body.token : '';
         const approval = typeof body.approval === 'object' && body.approval !== null ? body.approval as { receipt?: unknown; action?: unknown } : undefined;
+        // The same token delivered again (the presenter's app never got the first answer): 409 with
+        // the decision already made. Nothing is admitted a second time.
+        const prior = gate.priorAnswer(policy, token);
+        if (prior) { json(res, 409, { already_decided: true, decision: prior.decision, reasons: prior.reasons, scope: prior.scope ?? null }); return; }
         const decision = await gate.decide(policy, token, approval ? { approval: { receipt: approval.receipt, action: approval.action } } : {});
         if (decision.link) res.setHeader('link', decision.link);
         json(res, decision.decision === 'allow' ? 200 : 403, decision);

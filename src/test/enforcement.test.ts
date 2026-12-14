@@ -54,7 +54,7 @@ test('device binding required: the challenge says so under the gate signature; a
   // The signature covers exactly the SDK signing string plus `require=device_binding` (the relay's line).
   const { sig, require: _r, ...stripped } = c;
   const line = `${challengeSigningString({ audience: c.audience, challenge: c.challenge, issuedAt: c.issuedAt as number, expiresAt: c.expiresAt as number,
-    requester: c.requester!, ...(c.predicates ? { predicates: c.predicates } : {}) })}\nrequire=device_binding`;
+    requester: c.requester!, ...(c.predicates ? { predicates: c.predicates } : {}) })}\nrequire=device_binding\nreturn=${c.return}`;
   assert.equal(cryptoVerify(null, Buffer.from(line), createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: s.key.publicJwk.x }, format: 'jwk' }), Buffer.from(sig as string, 'base64url')), true);
   // RED: the requirement stripped — the envelope no longer verifies anywhere.
   const strippedSigned = { ...stripped, sig: sig as string };

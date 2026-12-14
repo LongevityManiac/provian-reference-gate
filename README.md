@@ -25,8 +25,8 @@ relationship, and the gate decides how long it trusts it and when it asks again.
 This repository is one standalone service and one library, both walking the complete path:
 
 1. **Identity** — the gate's Ed25519 key, published at `https://<your-domain>/.well-known/provian-requester.json`.
-2. **Challenge** — a signed `provian-challenge-v1` envelope naming the gate's questions (predicates).
-3. **Present** — the presenter burns PVT and the relay hands it a co-signed token; the presenter returns it.
+2. **Challenge** — a signed `provian-challenge-v1` envelope naming the gate's questions (predicates) and a return address on the gate's own domain, handed out as a `https://provian.ai/present#c=…` link a phone camera opens.
+3. **Present** — the presenter burns PVT and the relay hands it a co-signed token; the presenter's app, SDK, CLI or MCP sends it to the return address on its own.
 4. **Verify** — the stateless relay verify and a local verify against Provian's published keys (and Base, for a PE fact), both required; each presentation accepted **once**.
 5. **Decide** — every predicate true, the gate's own rule over Standing (always present, never redactable), the addressed presenter. Unknown or failed is **blocked**, not warned. Every decision is written as a **report**.
 
@@ -183,8 +183,10 @@ that hostname when a presenter presents against your challenge.
 |---|---|
 | `GET /.well-known/provian-requester.json` | The gate's identity |
 | `GET /` | The policies this gate runs, with their predicates |
-| `POST /gates/<policy>/challenge` `{ "presenter"?: "0x…" }` | Issue a signed challenge → `{ challenge }` |
-| `POST /gates/<policy>/decide` `{ "token": "…", "approval"?: { "receipt", "action" } }` | Verify once, evaluate, decide → `200` allow / `403` block, body = the decision with its report |
+| `POST /gates/<policy>/challenge` `{ "presenter"?: "0x…" }` | Issue a signed challenge → `{ challenge, link, decide, status }`: the envelope (its `return` is this policy's `decide` address), the camera link, and where to watch for the answer |
+| `GET /gates/<policy>/present` | A page showing a fresh challenge as a QR code; it updates with the decision when the presentation arrives |
+| `GET /gates/<policy>/status?challenge=<nonce>` | `waiting`, or the decision for that challenge |
+| `POST /gates/<policy>/decide` `{ "token": "…", "approval"?: { "receipt", "action" } }` | Verify once, evaluate, decide → `200` allow / `403` block, body = the decision with its report. This is the challenge's return address: the presenter posts here itself. The same token posted again gets `409 { already_decided, decision, reasons }`, never a second decision |
 | any method `/gates/<policy>/resource` | The request-signed flow: `401` (or `402` for a paid resource) with the signed challenge, then a request-bound presentation, then a bound session window |
 
 `<policy>` is one of the five worked examples (`counterparty-onboarding`, `payment-rail`, `repository-merge`, `mission-critical-action`, `sensitive-site`) or the seven capability examples (`device-bound-access`, `request-bound-session`, `gate-written-approval`, `standing-feed-revocation`, `session-content-step-up`, `gate-outcome`, `graduated-enforcement`).
@@ -193,7 +195,7 @@ The same path as two commands, no HTTP:
 
 ```bash
 GATE_DOMAIN=gate.example.com npm run walkthrough -- issue counterparty-onboarding > challenge.json
-# hand challenge.json to the presenter over any channel; it returns a token
+# hand challenge.json to the presenter over any channel (or its "link" as a QR code); it returns a token
 GATE_DOMAIN=gate.example.com npm run walkthrough -- decide counterparty-onboarding --challenge challenge.json --token token.txt
 ```
 
@@ -209,11 +211,13 @@ npm run build && npm run contrast
 
 ```ts
 import { Gate, generateGateKey, counterpartyOnboarding, formatReport } from 'provian-reference-gate';
+import { challengeLink } from '@provian/agent-sdk';
 
 const key = generateGateKey();                                  // once; publish key.publicJwk at your well-known path
 const gate = await Gate.create({ domain: 'gate.example.com', key });
 
-const challenge = gate.issueChallenge(counterpartyOnboarding);  // hand JSON.stringify(challenge) to the presenter
+const challenge = gate.issueChallenge(counterpartyOnboarding);  // challenge.return is this policy's decide address
+const link = challengeLink(challenge);                          // from @provian/agent-sdk: show it as a QR code
 const decision = await gate.decide(counterpartyOnboarding, token);
 console.log(formatReport(decision.report));                     // the six headings, then the decision and why
 if (decision.decision !== 'allow') refuse(decision.report.reasons);

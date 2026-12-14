@@ -118,6 +118,12 @@ export interface GateOptions {
   readonly seenStore?: PresentationSeenStore;
   /** Challenge lifetime in seconds (60..604800). Default 900. */
   readonly challengeTtlSeconds?: number;
+  /**
+   * Name a return address in every challenge: the presenter's app POSTs {"token": "…"} to
+   * `https://<domain>/gates/<policy>/decide` after the burn and shows this gate's decision, so nobody
+   * copies anything. Default true. Set false for a gate that collects tokens another way.
+   */
+  readonly returnAddress?: boolean;
   /** Base RPC for the PE-fact anchor read. Default: the SDK's canonical Base RPC. */
   readonly rpcUrl?: string;
   /** Injected fetch (tests). */
@@ -136,7 +142,14 @@ interface IssuedChallenge {
   readonly envelope: GateChallengeEnvelope;
   readonly policy: string;
   consumedAt: number | null;
+  /** The token that answered it and the decision, so the same token sent again gets the same answer. */
+  answer: { readonly token: string; readonly decision: Decision } | null;
 }
+
+/** What a requester's page reads while it waits: still waiting, or the decision. */
+export type ChallengeStatus =
+  | { readonly state: 'waiting'; readonly expires_at: number | null }
+  | { readonly state: 'decided'; readonly decision: 'allow' | 'block'; readonly reasons: readonly string[]; readonly scope: string | null };
 
 /** Generate the gate's Ed25519 key. Keep `privateKeyPem` secret; publish `publicJwk`. */
 export function generateGateKey(kid?: string): GateKey {
@@ -166,6 +179,7 @@ export class Gate {
   private jwks: readonly PresentationJwk[];
   private readonly seenStore: PresentationSeenStore;
   private readonly challengeTtl: number;
+  private readonly returnAddress: boolean;
   private readonly rpcUrl: string | undefined;
   private readonly fetchFn: typeof fetch;
   private readonly anchorFetchFn: typeof fetch;
@@ -189,6 +203,7 @@ export class Gate {
     this.jwks = jwks;
     this.seenStore = opts.seenStore ?? createMemorySeenStore();
     this.challengeTtl = opts.challengeTtlSeconds ?? CHALLENGE_DEFAULT_TTL_SECONDS;
+    this.returnAddress = opts.returnAddress !== false;
     this.rpcUrl = opts.rpcUrl;
     this.fetchFn = opts.fetchFn ?? fetch;
     this.anchorFetchFn = opts.fetchFn ?? anchorFetch;
@@ -275,12 +290,43 @@ export class Gate {
       nowSeconds: this.now(),
       ...(presenter ? { presenter } : {}),
       ...(require ? { require } : {}),
+      ...(this.returnAddress ? { returnUrl: this.returnUrlFor(policy) } : {}),
     });
     // A nonce of our own making can never collide with one we already hold; refuse rather than overwrite.
     if (this.issued.has(envelope.challenge)) throw new Error('challenge nonce collision');
     this.admissionLog?.rememberChallenge(envelope);
-    this.issued.set(envelope.challenge, { envelope, policy: policy.slug, consumedAt: null });
+    this.issued.set(envelope.challenge, { envelope, policy: policy.slug, consumedAt: null, answer: null });
     return envelope;
+  }
+
+  /** Where the presenter's app sends the token for `policy`: this gate's own decide endpoint. */
+  returnUrlFor(policy: GatePolicy): string {
+    return `https://${this.domain}/gates/${policy.slug}/decide`;
+  }
+
+  /**
+   * The decision this gate already made for exactly this token, or null. A presenter's app that
+   * retries a delivery whose answer it never received reads it here (the service answers 409 with
+   * it). It grants nothing: `decide` itself stays one-shot and blocks the replay.
+   */
+  priorAnswer(policy: GatePolicy, token: string): Decision | null {
+    const nonce = decodePresentationToken(token.trim())?.payload?.chal;
+    if (typeof nonce !== 'string') return null;
+    const c = this.issued.get(nonce);
+    return c && c.policy === policy.slug && c.answer && c.answer.token === token.trim() ? c.answer.decision : null;
+  }
+
+  /**
+   * The state of a challenge this gate issued, for the requester's page to poll: waiting, or the
+   * decision (with its reasons, never the presenter's record). Null when this gate holds no such
+   * challenge (never issued, or expired and forgotten).
+   */
+  challengeStatus(policy: GatePolicy, nonce: string): ChallengeStatus | null {
+    this.prune();
+    const c = this.issued.get(nonce);
+    if (!c || c.policy !== policy.slug) return null;
+    if (c.answer) return { state: 'decided', decision: c.answer.decision.decision, reasons: c.answer.decision.reasons, scope: c.answer.decision.scope ?? null };
+    return { state: 'waiting', expires_at: typeof c.envelope.expiresAt === 'number' ? c.envelope.expiresAt : null };
   }
 
   /** A fresh nonce the way the SDK makes one — exposed so a port in another language can compare. */
@@ -309,7 +355,10 @@ export class Gate {
       const nonce = decoded?.payload?.chal;
       evidence.challenge = opts.challenge !== undefined ? parseGateChallenge(opts.challenge)
         : typeof nonce === 'string' ? this.issued.get(nonce)?.envelope ?? this.admissionLog?.findChallenge(nonce) ?? null : null;
+      const entry = typeof nonce === 'string' && opts.challenge === undefined ? this.issued.get(nonce) : undefined;
+      const consumedBefore = entry !== undefined && entry.consumedAt !== null;
       decision = await this.decideOrThrow(policy, token, opts, evidence, now);
+      if (entry && !consumedBefore && entry.consumedAt !== null && entry.answer === null) entry.answer = { token: token.trim(), decision };
     } catch (err) {
       decision = this.block(policy, [`error: ${err instanceof Error ? err.message : String(err)}`], null, [], null, null);
     }
@@ -456,7 +505,10 @@ export class Gate {
 
     // The challenge is answered: it cannot be answered again (the presentation id is separately
     // one-shot in the seen-store).
-    if (issued) issued.consumedAt = now;
+    if (issued) {
+      if (issued.consumedAt !== null) return this.block(policy, ['challenge: already answered'], null, [], null, null);
+      issued.consumedAt = now;
+    }
 
     let stepUp: StepUpRequirement | undefined;
     if (evaluation.stepUpReasons.length > 0) {
@@ -601,7 +653,8 @@ export class Gate {
     const now = this.now();
     for (const [nonce, c] of this.issued) {
       const exp = typeof c.envelope.expiresAt === 'number' ? c.envelope.expiresAt : 0;
-      if (c.consumedAt !== null || now > exp + CLOCK_SKEW_SECONDS) this.issued.delete(nonce);
+      // An answered challenge is kept until its deadline so the requester's page can read the decision.
+      if (now > exp + CLOCK_SKEW_SECONDS) this.issued.delete(nonce);
     }
   }
 }

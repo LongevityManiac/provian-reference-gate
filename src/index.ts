@@ -8,7 +8,7 @@
  *
  * Serve gate.wellKnownDocument() at https://gate.example.com/.well-known/provian-requester.json.
  */
-export { Gate, generateGateKey, DEFAULT_RELAY_URL, type GateOptions, type DecideOptions } from './gate.js';
+export { Gate, generateGateKey, DEFAULT_RELAY_URL, type GateOptions, type DecideOptions, type ChallengeStatus } from './gate.js';
 export {
   describePredicate, canonicalPredicate, samePredicate, samePredicateSet, evaluatePredicates,
   describeDisclosure, sameDisclosureSet,

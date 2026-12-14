@@ -4,6 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { verifyChallengeEnvelope } from '@provian/agent-sdk';
 import { Gate, generateGateKey } from '../gate.js';
 import { after } from 'node:test';
 import { counterpartyOnboarding, paymentRail, repositoryMerge, missionCriticalAction, sensitiveSite, ILLUSTRATIVE_ATTESTATION, ILLUSTRATIVE_CREDENTIAL } from '../examples/index.js';
@@ -121,10 +122,14 @@ test('RED — the same presentation a second time is replayed (one-shot acceptan
   const { token, challenge } = tokenFor(gate, paymentRail, issuer, GOOD_FACTS);
   const first = await gate.decide(paymentRail, token);
   assert.equal(first.decision, 'allow');
-  // Service mode: the challenge was consumed, so the nonce is unknown now.
+  // Service mode: the challenge was answered (it is kept until its deadline only so the requester's
+  // page can read the decision), and the presentation id is one-shot: the replay is refused.
   const second = await gate.decide(paymentRail, token);
   assert.equal(second.decision, 'block');
-  assert.ok(second.reasons[0]?.startsWith('challenge: not one this gate issued'), JSON.stringify(second.reasons));
+  assert.ok(second.reasons.includes('local verify: replayed') || second.reasons.includes('challenge: already answered'), JSON.stringify(second.reasons));
+  // The page reads the FIRST decision; the same token sent again is recognized, the replay admitted nothing.
+  assert.deepEqual(gate.challengeStatus(paymentRail, challenge.challenge), { state: 'decided', decision: 'allow', reasons: first.reasons, scope: first.scope ?? null });
+  assert.equal(gate.priorAnswer(paymentRail, token)?.decision, 'allow');
   // CLI mode: the envelope is handed back explicitly and verifies — the presentation id is still refused.
   const third = await gate.decide(paymentRail, token, { challenge });
   assert.equal(third.decision, 'block');
@@ -395,4 +400,20 @@ test('RED — sensitive site: a challenge that does not name the credential is n
   const silent = await gate.decide(policy, token);
   assert.equal(silent.decision, 'block');
   assert.ok(silent.reasons.includes('local verify: disclosures_unanswered'), JSON.stringify(silent.reasons));
+});
+
+test('the challenge names this gate\'s own decide endpoint as its return address, under the gate signature', async () => {
+  const issuer = makeIssuer();
+  const gate = await gateWith(issuer);
+  const c = gate.issueChallenge(paymentRail);
+  assert.equal(c.return, `https://${gate.domain}/gates/${paymentRail.slug}/decide`);
+  assert.deepEqual(gate.challengeStatus(paymentRail, c.challenge), { state: 'waiting', expires_at: c.expiresAt });
+  // RED: the address moved to another host no longer verifies; an unknown nonce has no status.
+  const moved = { ...c, return: 'https://evil.example.com/gates/x/decide' };
+  assert.equal((await verifyChallengeEnvelope(moved, { fetchRequesterKeys: async () => [gate.key.publicJwk] })).status, 'invalid');
+  assert.equal(gate.challengeStatus(paymentRail, 'f'.repeat(64)), null);
+  assert.equal(gate.challengeStatus(repositoryMerge, c.challenge), null);
+  // A gate that collects tokens another way names none.
+  const quiet = await gateWith(issuer, { returnAddress: false });
+  assert.equal(quiet.issueChallenge(paymentRail).return, undefined);
 });
