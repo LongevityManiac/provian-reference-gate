@@ -11,15 +11,15 @@
  *              monitor mode.
  *   policy     a predicate false, the gate's rule over Standing or disclosures objected. Blocks in
  *              enforce; steps up in step_up.
- *   step-up    the policy's `stepUp` objections (the session-content rule). Step up in enforce and
- *              step_up alike.
+ *   step-up    the session-content rule (every policy, unless it opts out: tainted or unknown session
+ *              content) and the policy's own `stepUp` objections. Step up in enforce and step_up alike.
  *
  * A step-up is satisfied by a device-bound presentation plus a verified gate-written approval, and
  * admits the class's narrower scope. Monitor admits everything and records `would_have`.
  */
 import type { EnforcementMode, GatePolicy, VerifiedView } from './types.js';
 import { ENFORCEMENT_MODES } from './types.js';
-import { describePredicate, evaluatePredicates } from './policy.js';
+import { describePredicate, evaluatePredicates, stepUpObjections } from './policy.js';
 import { verifyApprovalReceipt, type GateAction, type VerifyApprovalOptions } from './gate-action.js';
 
 export type ApprovalVerdict = { readonly ok: true; readonly request_id: string } | { readonly ok: false; readonly reason: string } | null;
@@ -73,7 +73,7 @@ export function evaluatePolicy(policy: GatePolicy, view: VerifiedView, ctx: Eval
   binding.push(...ctx.gateStateReasons);
 
   const objections = [...evaluatePredicates(policy.predicates, view.predicates), ...policy.standing(view), ...(policy.disclosed?.(view) ?? [])];
-  const stepUpOnly = policy.stepUp?.(view) ?? [];
+  const stepUpOnly = stepUpObjections(policy, view);
   const scope = policy.stepUpScope ?? 'step_up';
   const allowReasons = policy.predicates.map((p) => `true: ${describePredicate(p)}`);
   const enforceWould: 'allow' | 'block' = binding.length + objections.length + stepUpOnly.length > 0 ? 'block' : 'allow';

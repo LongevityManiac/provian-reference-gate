@@ -1,9 +1,51 @@
 # Reference gate library
 
-`Gate.create({ domain, key, admissionLog?, seenStore?, ... })` embeds the same gate as the
-standalone service. Publish `gate.wellKnownDocument()` on the named domain; hand out
-`gate.issueChallenge(policy)` and call `await gate.decide(policy, exactToken)` on return.
+`Gate.create({ domain, key, admissionLog?, seenStore?, stateStore?, ... })` embeds the same gate as
+the standalone service. Publish `gate.wellKnownDocument()` on the named domain; hand out
+`await gate.issueChallenge(policy)` and call `await gate.decide(policy, exactToken)` on return.
 The returned `Decision` carries the six-heading report. Unknown, false or failed is BLOCK.
+
+## Gate state: restarts and several instances
+
+A `GateStateStore` keeps every issued challenge (until its deadline plus clock skew) and the one
+answer each challenge gets: the decision and the SHA-256 of the token's compact form, so the full
+token an app delivers and the compact one a signed request carries are the same token. Recording
+the answer is what consumes the challenge, and the first writer wins.
+
+- `createMemoryGateStateStore()` — the default: one process, lost on restart.
+- `createDirectoryGateStateStore(dir)` — one JSON file per record, written whole to a temporary file
+  and published with `link()`, which fails when the name exists: several processes on one host, or
+  on a shared POSIX volume. The service uses `<GATE_DATA_DIR>/state`.
+- `createGcsGateStateStore({ bucket, prefix })` — Cloud Storage, through the JSON API with
+  `ifGenerationMatch=0` on every create, and the instance service account's token from the metadata
+  server (`metadataServerToken()`), for a multi-instance deployment. `createGcsSeenStore({ bucket,
+  prefix, kind })` is the SDK's `PresentationSeenStore` over the same bucket, for the presentation
+  seen-store and the request-signature nonces. `gateStores(dataDir, stateUrl)` builds all three the
+  way the service does (`GATE_STATE_URL=gs://<bucket>/<prefix>`).
+
+With a shared store, `decide` finds a challenge issued before a restart or by another instance;
+`await gate.challengeStatus(policy, nonce)` (the page's `waiting` or decision) and
+`await gate.priorAnswer(policy, token)` (the service's `409` repeat) read the same answer
+everywhere. A store that cannot be read or written throws `GateStateError` (the service answers 503)
+and nothing is admitted.
+
+An early refusal (the relay refused the token, the presentation expired, the two verifiers
+disagreed, or the policy changed since the challenge was issued) becomes the challenge's answer only
+when the token is proven to answer that challenge: the SDK verifier, run offline against the
+challenge and the Provian keys the gate holds, at the presentation's own issuance time, without
+claiming the one-shot slot, accepts it. A token that only names the nonce records nothing, so a
+stranger cannot close someone else's challenge with a bad token. A refusal that may clear on a resend
+records nothing either — any relay answer other than its refusal of the token itself (HTTP 200,
+`valid: false`, with a reason about the token's shape, signatures and keys, binding, deadline or
+answers): no answer, a 4xx about the request, 429, 5xx, the relay's on-chain and record checks
+(`pe_fact_proof_onchain_invalid`, `disclosure_record_invalid`, which it also reports when its own
+Base read fails), `not_yet_valid`, an unknown signing key (`reputation_jws_unknown_kid`,
+`pe_fact_cosign_unknown_kid`: the token already verified under this gate's keys, so that relay
+instance has not loaded one yet), an unknown reason; a seen-store that could not
+be reached, an anchor read whose RPC failed, a clock behind the presenter's — and neither
+do a replay of an accepted presentation or a token sent to another policy's endpoint. A state store
+that cannot record a decided answer throws `GateStateError` (503); as with an admission-log failure,
+a one-shot claim already made is not rolled back.
 
 ## Optional admission receipts
 
@@ -93,14 +135,36 @@ those headers are sent. `expires - created` is at most 60 seconds and the nonce 
     and `Provian-Challenge: <base64url envelope>`; for a paid resource, `402` with the x402
     `PaymentRequired` body (`x402Version: 2`) whose `extensions["provian-presentation"]` is
     `{ challenge: <envelope> }`, the same headers, and the body base64-encoded in `PAYMENT-REQUIRED`;
-  - a presentation: the signature is verified with the presented key, `decide` runs with the
-    signing key's thumbprint (`request_key_unbound` / `request_key_mismatch`), and an allow opens a
-    window `{ thumbprint, presentation_id, handle, device_ref, policy, expires_at }`;
-  - a later request: signature only, on a live window.
+  - a presentation: the signature is verified with the presented key. A token this gate already
+    decided (`await gate.recordedDecision(policy, token)`: delivered to the return address first, or
+    sent here before, while the presentation is inside its own deadline) is not decided again when
+    the request is signed by the key the presentation committed, the presentation still verifies
+    under the Provian keys the gate trusts now, and the policy stands exactly as it was decided
+    under (`gate.policyFingerprint(policy)`, stored with the answer: its questions, disclosures,
+    settings, rule source, the action class's mode, the gate, and its `revision`). A rule function's
+    closed-over values cannot be read, so the `revision` string is how its author says the rules are
+    unchanged. It counts only for a policy made with `definePolicy`, and only while the policy carries
+    the very rule functions that revision was defined with (`revisionOf(policy)` says which revision
+    counts): then decisions are reused across restarts and instances. Otherwise, including a spread
+    copy that swaps a rule function, they are reused only inside the process that made them, for the
+    same policy object (the stock policies are defined this way). Then an allow is reused, a block is `403` with that decision, and
+    nothing is claimed twice. An allow a gate-written approval admitted (`decision.approval`) is
+    single-use: never reused, and it opens no window (`windowNotOpened: 'step_up_admits_once'`). Any other token — or the same token under
+    another key — goes to `decide` with the signing key's thumbprint (`request_key_unbound` /
+    `request_key_mismatch`; a used token is refused). A genuine allow (never a monitor admission of
+    what would have blocked) opens a window `{ thumbprint, presentation_id, handle, device_ref,
+    policy, expires_at }` when windows may open and the presentation carries a standing handle;
+    otherwise `windowNotOpened` says why;
+  - a later request: signature only, on a live window;
+  - in monitor mode, a request with no presentation, or with no live window, is admitted with its
+    would-have decision (`gate.decideWithoutPresentation`: `would_have: block`, for
+    `presentation_required`, `session_none` or the window's refusal), and a request on a live window
+    with a `would_have: allow` decision; each is sealed into the admission log.
 - `SessionRegistry({ ttlSeconds?, requireFeed? })` holds the windows (pass it as `sessions` to
   `Gate.create`). Windows open only while a standing feed is attached and fresh, unless
   `requireFeed: false`. A presentation with no standing handle opens no window. Windows end by
-  `end(thumbprint)`, `endByHandle(handle)` and `endByDeviceRef(deviceRef)`.
+  `end(thumbprint)`, `endByHandle(handle)` and `endByDeviceRef(deviceRef)`. Windows live in the
+  process that opened them; they are not part of the shared state store.
 - Payment, when configured, is checked on every admitted request by `payment.verify`;
   `x402FacilitatorVerifier(url)` verifies and settles through an x402 facilitator. A paid resource
   with no verifier is refused (`payment_unverifiable`).
@@ -116,7 +180,8 @@ reads them defensively; a field present in the wrong shape is refused
 (`presentation_extension_malformed: <field>`).
 
 A policy with `requireDeviceBinding: true` issues challenges carrying `require: { device_binding: true }`,
-and `decide` refuses a presentation whose `device.bound` is not `true` (`device_binding_required`).
+and `decide` refuses a presentation whose `device.bound` is not `true` (`device_binding_required`) in
+`enforce` and `step_up`; in `monitor` it is admitted with `would_have: block` and that reason.
 `device_binding` is the only requirement key; any other key, or a value other than `true`, makes the
 envelope malformed. The gate's signature commits it with one extra signing-string line after the
 `disclosures=` line, `require=<names>` (the keys whose value is true, sorted, comma-joined; today
@@ -124,13 +189,22 @@ envelope malformed. The gate's signature commits it with one extra signing-strin
 sign exactly as before. `issueGateChallenge`, `parseGateChallenge`
 and `verifyGateChallenge` handle both.
 
-`sessionContentStepUp` is the reference session-content rule for a policy's `stepUp`: `clean`
-passes, `tainted` or `unknown` steps up to a gate-written approval.
+The session-content rule applies to every policy by default (`stepUpObjections(policy, view)`):
+`clean` passes, `tainted` or `unknown` steps up to a gate-written approval (`sessionContentStepUp`).
+No statement reads `unknown`, and a PE-fact presentation states none under one signature, so it
+steps up too. A policy opts out with `sessionContent: 'off'` (the service: `GATE_SESSION_CONTENT_OPT_OUT`).
+A policy's own `stepUp` objections are added to the rule's.
 
 ## Gate-written approvals
 
 `buildGateAction({ gate, key, action_class, text, fields, agent, approvers?, nowSeconds })` writes
-and signs the action:
+and signs the action. It throws on anything the relay would refuse when the agent carries the action
+for approval, so a gate never signs an action that cannot reach an approver: `fields` hold at most 32
+keys (1–64 characters of letters, digits, `_`, `.` or `-`; never `__proto__`, `constructor` or
+`prototype`), and every value is a string of at most 512 characters, a finite number or a boolean —
+no arrays, objects or null (`gateActionFieldsRefusal(fields)` names the first problem); `text` is at
+most 2000 characters; `action_class` is lowercase letters, digits and `_.:-`; one to four approvers,
+at least `required`. `clipText` / `fieldString` cut a long string to fit.
 
 ```
 { v: 1, kind: 'provian-gate-action', gate, kid, action_class, text, fields, agent: { wallet_id, address },
@@ -144,22 +218,30 @@ Each approver signs (EIP-191) `provian-gate-approval-v1\n<gate>\n<action_sha256>
 own and live, the receipt's Provian JWS (`typ: provian-approval-receipt+jwt`), that the receipt's
 `action_sha256` equals the one recomputed from the action the gate is about to execute, every
 approver signature, at least `required` distinct approvers and every decision `approved`.
-`executeIfApproved(receipt, action, run, { …, onceStore })` runs `run` only on a match, at most once
-per action.
+Executing the approved action belongs to the integrating application:
+`executeIfApproved(receipt, action, run, { …, onceStore })` calls the `run` you supply only on a
+match. Its once-per-action guarantee exists only when you pass an `onceStore` (optional): it is a
+claim in that store, so without one the same approval can run twice, and the store must be shared
+across instances for the guarantee to hold across them. The reference service itself only returns
+decisions; it runs no action.
 
 ## Graduated enforcement
 
 `Gate.create({ modes: { '<action class>': 'monitor' | 'step_up' | 'enforce' } })`; unlisted classes
 enforce. A policy's action class is its `actionClass`, else its slug. `gate.setMode(class, mode,
-reason?)` changes it. Every configured mode and every change is sealed into the admission log as a
-`provian-gate-mode-change.v1` record before it takes effect; a log failure throws
-`AdmissionLogError` and the mode is unchanged. `reverifyAdmission` checks a mode-change entry's
+reason?)` changes it. With an admission log attached, every configured mode (recorded at start
+with `from: null`) and every change is sealed into it as a `provian-gate-mode-change.v1` record
+before it takes effect; a log failure throws `AdmissionLogError` and the mode is unchanged. With no
+log attached, modes are not recorded anywhere. `reverifyAdmission` checks a mode-change entry's
 seal and returns what it records.
 
 Every decision carries `mode`, `would_have` and `scope`:
 
 - **monitor** admits, records what enforcement would have done in `would_have`, and sets `link` to
-  `<https://provian.ai/gates>; rel="provian-earn-record"` (send it as a `Link` header).
+  `<https://provian.ai/gates>; rel="provian-earn-record"` (send it as a `Link` header). Through
+  `authorizeRequest`, every request monitor admits carries such a decision, including one with no
+  presentation; each is sealed into an attached admission log (`without_presentation` marks those
+  with none), and `reverifyAdmission` re-checks its would-have.
 - **step_up** answers a policy objection with `step_up: { device_binding, gate_approval, scope,
   reasons, action }`. Re-presenting device-bound, with `decide(policy, token, { approval: { receipt,
   action } })`, admits the class's `stepUpScope`.
@@ -180,6 +262,9 @@ the first entry ever chaining from `sha256:` and 64 zeros) and the segment chain
 over each segment's signed payload). Until the feed has an event, segment 1 is published empty and the
 first segment with events replaces it. It applies new events to the registry from its persisted cursor
 (`createFileFeedCursorStore(path)`):
+
+Each effect applies at this gate once its subscriber has read the event (within the poll interval of
+its publication), not at the moment it happened at the source:
 
 | Event | Effect |
 |---|---|
@@ -214,7 +299,8 @@ standing feed carries `outcome_withdrawn`. Favorable outcomes are not withdrawn.
 
 `capabilityExamplePolicies()` returns the seven capability examples and `allExamplePolicies()` the
 five worked examples with them. A policy can write the action a step-up asks a person to approve
-(`stepUpAction(view, reasons) → { text, fields }`; the gate adds `policy` and `scope`) and name who
+(`stepUpAction(view, reasons) → { text, fields }`; the gate adds `policy` and `scope`, so at most 30
+fields of your own, each a string, number or boolean as above) and name who
 approves (`stepUpApprovers: { required: 1 | 2, from }`); `gateWrittenApproval(payment)` uses both.
 
 `npm run contrast` runs every example on both fixture presenters. A capability example's entry in

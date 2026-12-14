@@ -11,8 +11,8 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { challengeSigningString, verifyChallengeEnvelope } from '@provian/agent-sdk';
 import { Gate, generateGateKey } from '../gate.js';
 import { createFileAdmissionLog, reverifyAdmission, AdmissionLogError, type AdmissionEntry, type ModeChangeEntry } from '../admission.js';
-import { counterpartyOnboarding } from '../examples/index.js';
-import { sessionContentStepUp } from '../policy.js';
+import { allExamplePolicies, counterpartyOnboarding } from '../examples/index.js';
+import { hardenPolicy, hardeningConfigFromEnv } from '../config.js';
 import { parseChallengeRequire, parseGateChallenge, verifyGateChallenge } from '../challenge-require.js';
 import { createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { forgeApprovalReceipt } from '../illustrative/approval-fixture.js';
@@ -35,11 +35,12 @@ async function setup(o: { modes?: Record<string, EnforcementMode>; log?: boolean
   const log = o.log ? createFileAdmissionLog(dir) : undefined;
   const gate = await Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false, fetchFn: noNetwork, nowSeconds: () => NOW,
     ...(o.modes ? { modes: o.modes } : {}), ...(log ? { admissionLog: log } : {}) });
-  const token = (policy: GatePolicy, extra: Record<string, unknown> = {}, facts: Record<string, number> = {}, presenter: Presenter = makePresenter()) => {
-    const c = gate.issueChallenge(policy);
+  /** A token for `policy`. Unless `extra` says otherwise, the presenter's observer saw a clean session. */
+  const token = async (policy: GatePolicy, extra: Record<string, unknown> = {}, facts: Record<string, number> = {}, presenter: Presenter = makePresenter()) => {
+    const c = await gate.issueChallenge(policy);
     return forgeReputationToken({ issuer, presenter, nowSeconds: NOW, facts: { ...establishedPresenter().facts, ...facts },
       challenge: { audience: c.audience, challenge: c.challenge, expiresAt: c.expiresAt as number, predicates: c.predicates ?? [], disclosures: c.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } },
-      extraPayload: extra });
+      extraPayload: { session_content: 'clean', ...extra } });
   };
   const entries = () => readdirSync(path.join(dir, 'entries')).map((n) => JSON.parse(readFileSync(path.join(dir, 'entries', n), 'utf8')) as AdmissionEntry | ModeChangeEntry);
   return { issuer, key, gate, token, entries };
@@ -48,7 +49,7 @@ async function setup(o: { modes?: Record<string, EnforcementMode>; log?: boolean
 test('device binding required: the challenge says so under the gate signature; an unbound presentation is refused', async () => {
   const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'bound-onboarding', requireDeviceBinding: true };
   const s = await setup();
-  const c = s.gate.issueChallenge(policy);
+  const c = await s.gate.issueChallenge(policy);
   assert.deepEqual(c.require, { device_binding: true });
   assert.equal((await verifyGateChallenge(c, { domain: DOMAIN, publicJwk: s.key.publicJwk }, NOW)).status, 'verified');
   // The signature covers exactly the SDK signing string plus `require=device_binding` (the relay's line).
@@ -67,36 +68,36 @@ test('device binding required: the challenge says so under the gate signature; a
     assert.equal((await verifyGateChallenge({ ...c, require: bad } as typeof c, { domain: DOMAIN, publicJwk: s.key.publicJwk }, NOW)).status, 'invalid');
   }
   // An envelope without `require` still signs exactly as before.
-  const plain = s.gate.issueChallenge(counterpartyOnboarding);
+  const plain = await s.gate.issueChallenge(counterpartyOnboarding);
   assert.equal(plain.require, undefined);
   assert.equal((await verifyChallengeEnvelope(plain, { fetchRequesterKeys: async () => [s.key.publicJwk], nowSeconds: NOW })).status, 'verified');
 
-  assert.equal((await s.gate.decide(policy, s.token(policy, { device: BOUND }))).decision, 'allow');
+  assert.equal((await s.gate.decide(policy, await s.token(policy, { device: BOUND }))).decision, 'allow');
   for (const extra of [{ device: { bound: false } }, {}]) {
-    const d = await s.gate.decide(policy, s.token(policy, extra));
+    const d = await s.gate.decide(policy, await s.token(policy, extra));
     assert.equal(d.decision, 'block');
     // The verifier refuses it (the gate names its verifier's reason) — never an allow.
     assert.ok(d.reasons.some((r) => r === 'device_binding_required' || r === 'local verify: device_binding_required'), JSON.stringify(d.reasons));
   }
-  const malformed = await s.gate.decide(policy, s.token(policy, { device: { ...BOUND, non_exportability: 'trust-me' } }));
+  const malformed = await s.gate.decide(policy, await s.token(policy, { device: { ...BOUND, non_exportability: 'trust-me' } }));
   assert.ok(malformed.reasons.some((r) => r === 'presentation_extension_malformed: device' || r === 'local verify: malformed'), JSON.stringify(malformed.reasons));
 });
 
 test('request key: the presentation must commit the key that signed the request', async () => {
   const s = await setup();
   const k = generateRequestKey();
-  const ok = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding, { request_key_thumbprint: k.thumbprint }), { requestKeyThumbprint: k.thumbprint });
+  const ok = await s.gate.decide(counterpartyOnboarding, await s.token(counterpartyOnboarding, { request_key_thumbprint: k.thumbprint }), { requestKeyThumbprint: k.thumbprint });
   assert.equal(ok.decision, 'allow', JSON.stringify(ok.reasons));
   assert.equal(ok.binding?.request_key_thumbprint, k.thumbprint);
-  const unbound = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding), { requestKeyThumbprint: k.thumbprint });
+  const unbound = await s.gate.decide(counterpartyOnboarding, await s.token(counterpartyOnboarding), { requestKeyThumbprint: k.thumbprint });
   assert.deepEqual(unbound.reasons, ['request_key_unbound']);
-  const other = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding, { request_key_thumbprint: generateRequestKey().thumbprint }), { requestKeyThumbprint: k.thumbprint });
+  const other = await s.gate.decide(counterpartyOnboarding, await s.token(counterpartyOnboarding, { request_key_thumbprint: generateRequestKey().thumbprint }), { requestKeyThumbprint: k.thumbprint });
   assert.deepEqual(other.reasons, ['request_key_mismatch']);
 });
 
 test('monitor admits and records what enforcement would have done; enforce blocks the same token', async () => {
   const s = await setup({ modes: { [counterpartyOnboarding.slug]: 'monitor' } });
-  const d = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding, {}, FAILING));
+  const d = await s.gate.decide(counterpartyOnboarding, await s.token(counterpartyOnboarding, {}, FAILING));
   assert.equal(d.decision, 'allow');
   assert.equal(d.mode, 'monitor');
   assert.equal(d.would_have, 'block');
@@ -108,7 +109,7 @@ test('monitor admits and records what enforcement would have done; enforce block
   assert.deepEqual([junk.decision, junk.would_have], ['allow', 'block']);
   // RED: the same failing record under enforce.
   await s.gate.setMode(counterpartyOnboarding.slug, 'enforce');
-  const e = await s.gate.decide(counterpartyOnboarding, s.token(counterpartyOnboarding, {}, FAILING));
+  const e = await s.gate.decide(counterpartyOnboarding, await s.token(counterpartyOnboarding, {}, FAILING));
   assert.deepEqual([e.decision, e.would_have, e.mode, e.link], ['block', 'block', 'enforce', undefined]);
   assert.equal(e.step_up, undefined);
 });
@@ -118,7 +119,7 @@ test('step-up: a policy objection asks for a device-bound presentation and a gat
   const s = await setup({ modes: { [policy.slug]: 'step_up' } });
   const presenter = makePresenter('wallet_aw_stepup');
   const human = privateKeyToAccount(generatePrivateKey());
-  const first = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter));
+  const first = await s.gate.decide(policy, await s.token(policy, { device: BOUND }, FAILING, presenter));
   assert.equal(first.decision, 'block');
   assert.equal(first.step_up?.scope, 'read_only');
   assert.equal(first.step_up?.device_binding, true);
@@ -127,43 +128,64 @@ test('step-up: a policy objection asks for a device-bound presentation and a gat
   assert.equal(action.fields.policy, policy.slug);
   const receipt = await forgeApprovalReceipt(s.issuer, action, [human]);
 
-  const approved = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter), { approval: { receipt, action } });
+  const approved = await s.gate.decide(policy, await s.token(policy, { device: BOUND }, FAILING, presenter), { approval: { receipt, action } });
   assert.equal(approved.decision, 'allow', JSON.stringify(approved.reasons));
   assert.equal(approved.scope, 'read_only');
   // RED: the same approval twice (each action executes once).
-  const again = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter), { approval: { receipt, action } });
+  const again = await s.gate.decide(policy, await s.token(policy, { device: BOUND }, FAILING, presenter), { approval: { receipt, action } });
   assert.equal(again.decision, 'block');
   assert.ok(again.reasons.includes('step_up_approval_refused: gate_action_replayed'), JSON.stringify(again.reasons));
   // RED: an approval without a device-bound presentation.
-  const second = (await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter))).step_up?.action as GateAction;
+  const second = (await s.gate.decide(policy, await s.token(policy, { device: BOUND }, FAILING, presenter))).step_up?.action as GateAction;
   const r2 = await forgeApprovalReceipt(s.issuer, second, [human]);
-  const unbound = await s.gate.decide(policy, s.token(policy, { device: { bound: false } }, FAILING, presenter), { approval: { receipt: r2, action: second } });
+  const unbound = await s.gate.decide(policy, await s.token(policy, { device: { bound: false } }, FAILING, presenter), { approval: { receipt: r2, action: second } });
   assert.ok(unbound.reasons.includes('step_up_device_binding_required'), JSON.stringify(unbound.reasons));
   // RED: another presenter carrying this presenter's approval.
-  const stolen = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, makePresenter('wallet_aw_thief')), { approval: { receipt: r2, action: second } });
+  const stolen = await s.gate.decide(policy, await s.token(policy, { device: BOUND }, FAILING, makePresenter('wallet_aw_thief')), { approval: { receipt: r2, action: second } });
   assert.ok(stolen.reasons.includes('step_up_approval_refused: gate_action_wrong_agent'), JSON.stringify(stolen.reasons));
   // RED: a binding failure is never stepped over.
   const k = generateRequestKey();
-  const keyless = await s.gate.decide(policy, s.token(policy, { device: BOUND }, FAILING, presenter), { requestKeyThumbprint: k.thumbprint, approval: { receipt: r2, action: second } });
+  const keyless = await s.gate.decide(policy, await s.token(policy, { device: BOUND }, FAILING, presenter), { requestKeyThumbprint: k.thumbprint, approval: { receipt: r2, action: second } });
   assert.equal(keyless.decision, 'block');
   assert.ok(keyless.reasons.includes('request_key_unbound'));
   assert.equal(keyless.step_up, undefined);
 });
 
-test('session content: clean passes; tainted or unknown steps up to a gate-written approval, in enforce mode too', async () => {
-  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-checked', stepUp: sessionContentStepUp };
+test('session content, the default for every policy: clean passes; tainted, unknown or unstated steps up, in enforce mode too', async () => {
+  // No stepUp on the policy: the rule is the default.
+  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-checked' };
+  assert.equal(policy.stepUp, undefined);
+  assert.equal(policy.sessionContent, undefined);
   const s = await setup();
-  assert.equal((await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'clean' }))).decision, 'allow');
-  for (const [extra, reason] of [[{ device: BOUND, session_content: 'tainted' }, 'session_content_tainted'], [{}, 'session_content_unknown']] as const) {
-    const d = await s.gate.decide(policy, s.token(policy, extra));
-    assert.equal(d.decision, 'block');
+  assert.equal((await s.gate.decide(policy, await s.token(policy, { device: BOUND, session_content: 'clean' }))).decision, 'allow');
+  // RED: tainted, stated unknown, and a token that states nothing (an older presentation) each step up.
+  for (const [extra, reason] of [
+    [{ device: BOUND, session_content: 'tainted' }, 'session_content_tainted'],
+    [{ device: BOUND, session_content: 'unknown' }, 'session_content_unknown'],
+    [{ session_content: undefined }, 'session_content_unknown'],
+  ] as const) {
+    const d = await s.gate.decide(policy, await s.token(policy, extra));
+    assert.equal(d.decision, 'block', JSON.stringify(extra));
     assert.deepEqual(d.step_up?.reasons, [reason]);
     assert.ok(d.step_up?.action);
   }
+  // Every stock policy carries the rule; the service's hardening keeps it unless a policy is opted out.
+  for (const p of Object.values(allExamplePolicies())) {
+    const hardened = hardenPolicy(p, hardeningConfigFromEnv({}));
+    assert.notEqual(hardened.sessionContent, 'off', p.slug);
+    const d = await s.gate.decide(hardened, await s.token(hardened, { device: BOUND, session_content: 'tainted' }));
+    assert.ok(d.reasons.includes('session_content_tainted'), `${p.slug}: ${JSON.stringify(d.reasons)}`);
+  }
+  // An explicit opt-out (library field, or GATE_SESSION_CONTENT_OPT_OUT in the service) passes a tainted session.
+  const optedOut = hardenPolicy(policy, hardeningConfigFromEnv({ GATE_SESSION_CONTENT_OPT_OUT: policy.slug }));
+  assert.equal(optedOut.sessionContent, 'off');
+  assert.equal((await s.gate.decide(optedOut, await s.token(optedOut, { device: BOUND, session_content: 'tainted' }))).decision, 'allow');
+  // RED: the old opt-in variable is refused rather than silently read.
+  assert.throws(() => hardeningConfigFromEnv({ GATE_SESSION_CONTENT_STEP_UP: 'all' }), /GATE_SESSION_CONTENT_STEP_UP is gone/);
 });
 
 test('every mode change is sealed in the admission log; receipts re-verify, step-ups included', async () => {
-  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-checked', stepUp: sessionContentStepUp };
+  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-checked' };
   const s = await setup({ log: true, modes: { [policy.slug]: 'monitor' } });
   await s.gate.setMode(policy.slug, 'enforce', 'pilot over');
   const modes = s.entries().filter((e): e is ModeChangeEntry => e.record.kind === 'provian-gate-mode-change.v1');
@@ -176,10 +198,10 @@ test('every mode change is sealed in the admission log; receipts re-verify, step
 
   // A step-up decision with an approval re-verifies offline.
   const presenter = makePresenter('wallet_aw_reverify');
-  const first = await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter));
+  const first = await s.gate.decide(policy, await s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter));
   const action = first.step_up?.action as GateAction;
   const receipt = await forgeApprovalReceipt(s.issuer, action, [privateKeyToAccount(generatePrivateKey())]);
-  const approved = await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter), { approval: { receipt, action } });
+  const approved = await s.gate.decide(policy, await s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter), { approval: { receipt, action } });
   assert.equal(approved.decision, 'allow', JSON.stringify(approved.reasons));
   const entry = s.entries().find((e): e is AdmissionEntry => e.record.kind === 'provian-gate-admission.v1' && e.record.decision.at === approved.at && e.record.decision.decision === 'allow')!;
   assert.equal(entry.record.context?.mode, 'enforce');
@@ -187,19 +209,18 @@ test('every mode change is sealed in the admission log; receipts re-verify, step
   const r = await reverifyAdmission(entry, s.key.publicJwk, policy);
   assert.equal(r.policy_check, 'matches');
   // A verified approval that could not be used (no device binding) and a replayed one re-verify too.
-  const next = (await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter))).step_up?.action as GateAction;
+  const next = (await s.gate.decide(policy, await s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter))).step_up?.action as GateAction;
   const nextReceipt = await forgeApprovalReceipt(s.issuer, next, [privateKeyToAccount(generatePrivateKey())]);
-  const unboundTry = await s.gate.decide(policy, s.token(policy, { device: { bound: false }, session_content: 'tainted' }, {}, presenter), { approval: { receipt: nextReceipt, action: next } });
-  const replayTry = await s.gate.decide(policy, s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter), { approval: { receipt, action } });
+  const unboundTry = await s.gate.decide(policy, await s.token(policy, { device: { bound: false }, session_content: 'tainted' }, {}, presenter), { approval: { receipt: nextReceipt, action: next } });
+  const replayTry = await s.gate.decide(policy, await s.token(policy, { device: BOUND, session_content: 'tainted' }, {}, presenter), { approval: { receipt, action } });
   for (const d of [unboundTry, replayTry]) {
     assert.equal(d.decision, 'block');
     const e = s.entries().find((x): x is AdmissionEntry => x.record.kind === 'provian-gate-admission.v1' && x.record.decision.presentation?.id === d.presentation?.id)!;
     assert.equal((await reverifyAdmission(e, s.key.publicJwk, policy)).policy_check, 'matches', JSON.stringify(d.reasons));
   }
   assert.equal(s.entries().find((x): x is AdmissionEntry => x.record.kind === 'provian-gate-admission.v1' && x.record.decision.presentation?.id === replayTry.presentation?.id)!.record.context?.approval?.claim, 'gate_action_replayed');
-  // RED: the same receipt re-checked against a policy without the step-up rule disagrees.
-  const { stepUp: _s, ...noStepUp } = policy;
-  assert.equal((await reverifyAdmission(entry, s.key.publicJwk, noStepUp as GatePolicy)).policy_check, 'mismatch');
+  // RED: the same receipt re-checked against the policy with the session-content rule opted out disagrees.
+  assert.equal((await reverifyAdmission(entry, s.key.publicJwk, { ...policy, sessionContent: 'off' })).policy_check, 'mismatch');
 });
 
 test('a mode change that cannot be logged does not take effect', async () => {

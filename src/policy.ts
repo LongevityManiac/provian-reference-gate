@@ -6,7 +6,7 @@
  * `true`, and to apply its own rule over Standing. Nothing here calls the network.
  */
 import { disclosureRequestMatches, type CanonicalDisclosureRequest } from '@provian/agent-sdk';
-import type { AdverseStanding, AnsweredPredicate, Predicate, VerifiedView } from './types.js';
+import type { AdverseStanding, AnsweredPredicate, GatePolicy, Predicate, VerifiedView } from './types.js';
 
 /** `work.witnessed_90d gte 25` / `standing.adverse_events in {0}` — the predicate, readably. */
 export function describePredicate(p: Predicate): string {
@@ -111,12 +111,61 @@ export function adverseSentences(view: VerifiedView): string[] {
 }
 
 /**
- * The reference session-content rule, for a policy's `stepUp`: a session the device's observer saw
- * read only witnessed input (`clean`) passes; `tainted` or `unknown` (including a presentation with
- * no device statement) steps up to a gate-written approval.
+ * The reference session-content rule, applied to every policy by default: a session the device's
+ * observer saw read only witnessed input (`clean`) passes; `tainted` or `unknown` (including a
+ * presentation with no device statement) steps up to a gate-written approval.
  */
 export function sessionContentStepUp(view: VerifiedView): string[] {
   const content = view.extensions?.sessionContent ?? 'unknown';
   if (content === 'clean') return [];
   return [content === 'tainted' ? 'session_content_tainted' : 'session_content_unknown'];
+}
+
+/**
+ * Everything a gate-written approval can answer for `policy`: the session-content rule (unless the
+ * policy sets `sessionContent: 'off'`), then the policy's own `stepUp` objections, each once.
+ */
+export function stepUpObjections(policy: GatePolicy, view: VerifiedView): string[] {
+  const out = policy.sessionContent === 'off' ? [] : sessionContentStepUp(view);
+  for (const r of policy.stepUp?.(view) ?? []) if (!out.includes(r)) out.push(r);
+  return out;
+}
+
+/** The rule functions a revision vouches for: each function, and the revisions it was defined under. */
+const DEFINED_RULES = new WeakMap<object, Set<string>>();
+
+function ruleFunctions(policy: GatePolicy): object[] {
+  const out: object[] = [];
+  for (const f of [policy.standing, policy.disclosed, policy.stepUp, policy.stepUpAction]) if (typeof f === 'function') out.push(f);
+  return out;
+}
+
+/**
+ * Define a policy under its `revision`. The revision then vouches for exactly the rule functions
+ * the policy carries now (standing, disclosed, stepUp, stepUpAction): a copy that keeps those very
+ * functions (a spread that changes only data, which the fingerprint covers on its own) keeps the
+ * revision, and a copy that swaps any rule for another function does not, even if the copy repeats
+ * the revision string. The policy is returned unchanged.
+ */
+export function definePolicy<P extends GatePolicy>(policy: P): P {
+  const revision = policy.revision;
+  if (typeof revision !== 'string' || revision.length === 0) throw new Error('definePolicy needs a non-empty revision');
+  for (const f of ruleFunctions(policy)) {
+    let set = DEFINED_RULES.get(f);
+    if (set === undefined) { set = new Set(); DEFINED_RULES.set(f, set); }
+    set.add(revision);
+  }
+  return policy;
+}
+
+/**
+ * The revision that counts for `policy`: its `revision`, when every rule function it carries was
+ * defined under that revision with `definePolicy`; otherwise none. A policy with no rule functions
+ * has nothing the revision must vouch for, so a non-empty revision counts as it stands.
+ */
+export function revisionOf(policy: GatePolicy): string | undefined {
+  const revision = policy.revision;
+  if (typeof revision !== 'string' || revision.length === 0) return undefined;
+  for (const f of ruleFunctions(policy)) if (DEFINED_RULES.get(f)?.has(revision) !== true) return undefined;
+  return revision;
 }

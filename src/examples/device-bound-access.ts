@@ -17,11 +17,13 @@
  * plus the baseline every capability example asks. Continuity is computed by the relay from
  * registration and witnessed batches, never supplied by the presenter.
  */
+import { definePolicy } from '../policy.js';
 import type { GatePolicy } from '../types.js';
 import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
-export const deviceBoundAccess: GatePolicy = {
+export const deviceBoundAccess: GatePolicy = definePolicy({
   slug: 'device-bound-access',
+  revision: 'device-bound-access@1',
   name: 'Device-bound access',
   action: 'Let an agent operate a production control plane from one known machine',
   description:
@@ -34,4 +36,4 @@ export const deviceBoundAccess: GatePolicy = {
     ...BASELINE_PREDICATES,
   ],
   standing: baselineStanding,
-};
+});

@@ -11,7 +11,7 @@ import { startAnchorStub } from '../illustrative/anchor-stub.js';
 import { REPORT_HEADINGS, buildReport, formatReport } from '../report.js';
 import type { Decision, GatePolicy } from '../types.js';
 import { DOMAIN, forgeReputationToken, makeIssuer, type Issuer } from '../illustrative/forge.js';
-import { ILLUSTRATIVE_NOW, establishedPresenter, freshPresenter, illustrativeIssuer, type IllustrativePresenter } from '../illustrative/presenters.js';
+import { ILLUSTRATIVE_NOW, establishedPresenter, freshPresenter, illustrativeIssuer, presentationFields, type IllustrativePresenter } from '../illustrative/presenters.js';
 import { runContrast } from '../contrast.js';
 import { EARN_RECORD_LINK } from '../types.js';
 
@@ -22,9 +22,12 @@ after(async () => { await ANCHOR.close(); });
 async function decideFor(policy: GatePolicy, who: IllustrativePresenter, facts: Record<string, number> = { ...who.facts }, signer: Issuer = illustrativeIssuer()): Promise<Decision> {
   const gate = await Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: illustrativeIssuer().jwks, relayVerify: false, nowSeconds: () => ILLUSTRATIVE_NOW, rpcUrl: ANCHOR.url });
   const issuer = signer;
-  const c = gate.issueChallenge(policy);
-  const token = forgeReputationToken({ issuer, presenter: who.presenter, nowSeconds: ILLUSTRATIVE_NOW, facts, held: who.held,
-    challenge: { audience: c.audience, challenge: c.challenge, expiresAt: c.expiresAt as number, predicates: c.predicates ?? [], disclosures: c.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } } });
+  const c = await gate.issueChallenge(policy);
+  // The presentation fields a live relay states on every token: the device, the session content, the handle.
+  const fields = presentationFields(who);
+  const token = forgeReputationToken({ issuer, presenter: who.presenter, nowSeconds: ILLUSTRATIVE_NOW, facts: { ...fields.facts, ...facts }, held: who.held,
+    challenge: { audience: c.audience, challenge: c.challenge, expiresAt: c.expiresAt as number, predicates: c.predicates ?? [], disclosures: c.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } },
+    extraPayload: fields.payload });
   return gate.decide(policy, token);
 }
 
@@ -91,6 +94,8 @@ test('ONBOARDING — the fresh key is blocked, the established agent admitted', 
   assert.deepEqual(fresh.reasons, [
     'false: continuity.active_days gte 30', 'false: continuity.active_days_90d gte 10', 'false: work.witnessed_90d gte 25',
     'false: consumption.independent_parties gte 3', 'false: accountability.human_beneficiary eq 1',
+    // No bound device, so nothing says what its session read: the default session-content rule objects too.
+    'session_content_unknown',
   ]);
   assert.equal((await decideFor(counterpartyOnboarding, establishedPresenter())).decision, 'allow');
 });
@@ -145,10 +150,16 @@ test('CONTRAST — five worked and seven capability examples, both presenters, e
     'gate-outcome': 'fresh:block established:allow',
     'graduated-enforcement': 'fresh:block established:allow',
   });
-  // The five worked examples carry no capability cases; their tokens state no device.
+  // The five worked examples carry no capability cases. Their tokens state what a live relay states:
+  // the fresh key has no bound device (session content unknown), the established agent presents from
+  // its attested Confidential VM with a clean session.
   for (const e of record.examples.slice(0, 5)) {
     assert.equal(e.cases, undefined);
-    for (const r of e.runs) assert.equal(r.decision.binding?.device, null);
+    for (const r of e.runs) {
+      assert.equal(r.decision.binding?.device?.bound, r.presenter === 'established', `${e.policy.slug}/${r.presenter}`);
+      assert.equal(r.decision.binding?.session_content, r.presenter === 'established' ? 'clean' : 'unknown');
+      assert.equal(r.decision.reasons.includes('session_content_unknown'), r.presenter === 'fresh', `${e.policy.slug}/${r.presenter}`);
+    }
   }
   // The established agent is held at the merge and mission-critical gates by its one adverse event, and nothing else.
   for (const slug of ['repository-merge', 'mission-critical-action']) {
@@ -159,7 +170,7 @@ test('CONTRAST — five worked and seven capability examples, both presenters, e
   const site = record.examples.find((e) => e.policy.slug === 'sensitive-site');
   assert.deepEqual(site?.policy.disclosures?.length, 1);
   const fresh = site?.runs.find((r) => r.presenter === 'fresh');
-  assert.deepEqual(fresh?.decision.reasons, ['the presenter holds no record carrying the named credential']);
+  assert.deepEqual(fresh?.decision.reasons, ['the presenter holds no record carrying the named credential', 'session_content_unknown']);
   const est = site?.runs.find((r) => r.presenter === 'established');
   assert.equal(est?.decision.verification?.onchain_checked, true);
   assert.equal(est?.decision.disclosures[0]?.records?.length, 1);

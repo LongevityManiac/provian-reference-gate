@@ -29,11 +29,13 @@
  * this rail does not even ask it. Its own rule over Standing: a lost hire dispute or a slashed bond
  * anywhere in the record is disqualifying for a settlement commitment.
  */
+import { definePolicy } from '../policy.js';
 import type { GatePolicy, VerifiedView } from '../types.js';
 import { standingValue } from '../policy.js';
 
-export const paymentRail: GatePolicy = {
+export const paymentRail: GatePolicy = definePolicy({
   slug: 'payment-rail',
+  revision: 'payment-rail@1',
   name: 'Payment-rail commitment',
   action: 'Enable instant settlement for a payee',
   description:
@@ -58,4 +60,4 @@ export const paymentRail: GatePolicy = {
     if (standingValue(view.standing, 'standing.bond_slashed') > 0) reasons.push('this presenter has had a bond slashed');
     return reasons;
   },
-};
+});

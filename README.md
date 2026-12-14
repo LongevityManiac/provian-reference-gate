@@ -26,7 +26,7 @@ This repository is one standalone service and one library, both walking the comp
 
 1. **Identity** — the gate's Ed25519 key, published at `https://<your-domain>/.well-known/provian-requester.json`.
 2. **Challenge** — a signed `provian-challenge-v1` envelope naming the gate's questions (predicates) and a return address on the gate's own domain, handed out as a `https://provian.ai/present#c=…` link a phone camera opens.
-3. **Present** — the presenter burns PVT and the relay hands it a co-signed token; the presenter's app, SDK, CLI or MCP sends it to the return address on its own.
+3. **Present** — the presenter burns PVT and the relay hands it a co-signed token. In the standard return, the presenter's app, SDK, CLI or MCP posts the token to the challenge's return address (`/gates/<policy>/decide`) and shows the gate's answer. An agent using the signed resource (`/gates/<policy>/resource`) sends the same token inside a request signed by the request key the presentation committed: when the token already reached the return address, the resource reuses that decision for that key instead of deciding again — one presentation, decided once.
 4. **Verify** — the stateless relay verify and a local verify against Provian's published keys (and Base, for a PE fact), both required; each presentation accepted **once**.
 5. **Decide** — every predicate true, the gate's own rule over Standing (always present, never redactable), the addressed presenter. Unknown or failed is **blocked**, not warned. Every decision is written as a **report**.
 
@@ -55,12 +55,14 @@ gate reads the record.
   Fewer than 10 active days in the last 90.
   No registered device.
   An empty hash chain: no act has ever been recorded.
+  No registered device bound this presentation.
 Accountable human
   No person is linked to this agent or answers for it.
   No turn a person directed.
 Witnessed history
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor.
   No hardware-rooted act in the last 90 days.
+  Nothing says what the session read.
 Standing
   No adverse event on record.
   No open bond claim against it; no active invalidation.
@@ -81,7 +83,8 @@ BLOCK
   Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10).
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
   Fewer than 3 independent parties built on its output (asked: consumption.independent_parties gte 3).
-  No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).</pre></td>
+  No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).
+  Nothing says what the session read, so a person must approve the action (session_content_unknown).</pre></td>
 </tr>
 <tr>
 <td valign="top"><b>Established agent</b><br><sub>the record the network produces at maturity</sub></td>
@@ -92,6 +95,7 @@ BLOCK
   At least 10 active days in the last 90.
   3 registered devices.
   48,210 acts in its hash chain.
+  Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.
 Accountable human
   A person is linked to this agent and answers for it.
   15,312 turns a person directed.
@@ -100,6 +104,7 @@ Witnessed history
   1,284 commits a code forge witnessed.
   9,412 hardware-rooted acts in the last 90 days.
   100% of its work in the last 90 days is hardware-rooted.
+  The session read only input its device witnessed.
 Standing
   One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes.
   No open bond claim against it; no active invalidation.
@@ -185,9 +190,9 @@ that hostname when a presenter presents against your challenge.
 | `GET /` | The policies this gate runs, with their predicates |
 | `POST /gates/<policy>/challenge` `{ "presenter"?: "0x…" }` | Issue a signed challenge → `{ challenge, link, decide, status }`: the envelope (its `return` is this policy's `decide` address), the camera link, and where to watch for the answer |
 | `GET /gates/<policy>/present` | A page showing a fresh challenge as a QR code; it updates with the decision when the presentation arrives |
-| `GET /gates/<policy>/status?challenge=<nonce>` | `waiting`, or the decision for that challenge |
-| `POST /gates/<policy>/decide` `{ "token": "…", "approval"?: { "receipt", "action" } }` | Verify once, evaluate, decide → `200` allow / `403` block, body = the decision with its report. This is the challenge's return address: the presenter posts here itself. The same token posted again gets `409 { already_decided, decision, reasons }`, never a second decision |
-| any method `/gates/<policy>/resource` | The request-signed flow: `401` (or `402` for a paid resource) with the signed challenge, then a request-bound presentation, then a bound session window |
+| `GET /gates/<policy>/status?challenge=<nonce>` | `waiting`, or the decision for that challenge, until the challenge's deadline passes (then `404`). Read from the gate's state store, so it survives a restart and every instance sharing the store answers the same |
+| `POST /gates/<policy>/decide` `{ "token": "…", "approval"?: { "receipt", "action" } }` | Verify once, evaluate, decide → `200` allow / `403` block, body = the decision with its report. This is the challenge's return address: the presenter's app posts here itself. While the challenge is retained (until its deadline), the same token posted again — full or compact form — gets `409 { already_decided, decision, reasons, scope }` with the challenge's recorded answer, never a second decision; any other token for an answered challenge is refused (`challenge: already answered`). An early refusal (the relay refused the token, the presentation expired, the two verifiers disagreed, the policy changed since the challenge was issued) is recorded as the answer only when the token is proven to be Provian's answer to that challenge; a token that merely names its nonce records nothing, and a refusal that may clear on a resend records nothing, so the same token can be sent again: any relay answer that is not its refusal of the token itself (HTTP 200, `valid: false`, with a reason about the token's shape, signatures, binding, deadline or answers) — no answer, a 4xx about the request, 429, 5xx, the relay's on-chain or record checks (which it also reports when its own Base read fails), an unknown reason — and a seen-store or anchor read that failed |
+| any method `/gates/<policy>/resource` | The request-signed flow: `401` (or `402` for a paid resource) with the signed challenge, then a request-bound presentation, then a bound session window. A token this gate already decided, signed by the key its presentation committed, reuses the recorded decision while the presentation is inside its deadline and the policy stands exactly as it did (its questions, settings, `revision`, rule code and the action class's mode — a restart with a tightened rule decides afresh), and while the presentation still verifies under the Provian keys the gate trusts now: an allow admits and opens the window as a first decision would, a block is `403` with that decision. An allow a gate-written approval admitted is single-use: never reused, and it opens no window |
 
 `<policy>` is one of the five worked examples (`counterparty-onboarding`, `payment-rail`, `repository-merge`, `mission-critical-action`, `sensitive-site`) or the seven capability examples (`device-bound-access`, `request-bound-session`, `gate-written-approval`, `standing-feed-revocation`, `session-content-step-up`, `gate-outcome`, `graduated-enforcement`).
 
@@ -216,7 +221,7 @@ import { challengeLink } from '@provian/agent-sdk';
 const key = generateGateKey();                                  // once; publish key.publicJwk at your well-known path
 const gate = await Gate.create({ domain: 'gate.example.com', key });
 
-const challenge = gate.issueChallenge(counterpartyOnboarding);  // challenge.return is this policy's decide address
+const challenge = await gate.issueChallenge(counterpartyOnboarding); // challenge.return is this policy's decide address
 const link = challengeLink(challenge);                          // from @provian/agent-sdk: show it as a QR code
 const decision = await gate.decide(counterpartyOnboarding, token);
 console.log(formatReport(decision.report));                     // the six headings, then the decision and why
@@ -224,8 +229,31 @@ if (decision.decision !== 'allow') refuse(decision.report.reasons);
 ```
 
 A policy is `{ slug, name, action, description, predicates, disclosures?, standing(view), disclosed?(view) }`. Write your own.
-It may also name `stepUp?(view)` (objections a gate-written approval can answer, such as
-`sessionContentStepUp`), `actionClass?`, `stepUpScope?` and `requireDeviceBinding?`.
+It may also name `stepUp?(view)` (further objections a gate-written approval can answer),
+`sessionContent?` (`'off'` opts the policy out of the session-content step-up below),
+`revision?` (a string you change whenever the policy's behavior changes, including any value its
+rule functions close over; define the policy with `definePolicy({ ... })` and a signed retry reuses a
+decision made before a restart or on another instance only under the same revision. The revision
+vouches for the exact rule functions it was defined with: a copy that replaces a rule function does
+not inherit it, and a policy whose revision does not count reuses decisions only inside the process
+that made them), `stepUpAction?(view, reasons)` (the exact action a person approves: `{ text, fields }`, where every
+field value is a string of at most 512 characters, a finite number or a boolean — the relay carries
+nothing else, and the gate refuses to sign anything else), `actionClass?`, `stepUpScope?` and
+`requireDeviceBinding?`. Without `stepUpAction` the gate writes the action itself: the policy's
+action, the presenter and the objections as one string.
+
+**Session content, by default.** Every policy, in the library and the service, applies the
+session-content rule unless it opts out: a session the presenter's device observer saw read only
+witnessed input (`clean`) passes; `tainted` or `unknown` — including a presentation with no device
+statement, and every PE-fact presentation, which carries no signed session content — steps up to a
+gate-written approval. Opt a policy out with `sessionContent: 'off'` in the library, or
+`GATE_SESSION_CONTENT_OPT_OUT` in the service.
+
+**State.** Issued challenges and the one answer each gets live in the gate's state store
+(`stateStore`; default in memory, one process). The service keeps them in a directory under
+`GATE_DATA_DIR` (several processes on one host, or a shared POSIX volume) or, with
+`GATE_STATE_URL=gs://<bucket>/<prefix>`, in Cloud Storage, so a restart or another instance reads
+the same challenges and answers. The first answer recorded for a challenge stands.
 
 ### Request-bound sessions, approvals, the standing feed and graduated enforcement
 
@@ -235,21 +263,35 @@ It may also name `stepUp?(view)` (objections a gate-written approval can answer,
   `@authority`, `@path`, `@query`, `content-digest` and `provian-presentation`, at most 60 seconds,
   single-use nonce). The gate refuses a presentation that committed no key (`request_key_unbound`)
   or another key (`request_key_mismatch`).
-- **Bound sessions.** An allowed request-bound presentation opens a window keyed by the request
-  key. Later requests carry only a fresh signature. There is no session id to steal.
+- **Bound sessions.** A genuine allow of a request-bound presentation (never a monitor admission of
+  what would have blocked, never a step-up a single-use approval admitted) opens a window keyed by the request key — only while a standing feed is
+  attached and fresh (the service needs `GATE_FEED_URL`) and only when the presentation carries a
+  standing handle; otherwise the admission says why no window opened (`window_not_opened`). Later
+  requests carry only a fresh signature. There is no session id to steal. Windows are held in the
+  process that opened them: with several instances, a request that reaches another instance is
+  challenged again unless the load balancer keeps a client on one instance (session affinity).
 - **The standing feed.** The gate polls Provian's signed, hash-chained feed from a CDN (never the
-  relay). A key rotation ends the presenter's windows, a device revocation ends that device's, an
-  adverse event makes the next request present afresh, and a stale or broken feed suspends every
-  window.
+  relay). Once the gate has read an event (within its poll interval of publication), a key rotation
+  ends the presenter's windows, a device revocation ends that device's, an adverse event makes the
+  next request present afresh; a stale or broken feed suspends every window.
 - **Gate-written approvals.** When a person must approve, the gate writes and signs the action; the
-  approver sees the gate's words, never the agent's. The gate executes only when Provian's receipt
-  approves exactly the action it is about to run, with every approver signature checked.
+  approver sees the gate's words, never the agent's. The gate's decision admits a step-up only when
+  Provian's receipt approves exactly that action, with every approver signature checked. Running the
+  approved action is the integrating application's: `executeIfApproved` checks the receipt, claims the
+  action once in the `onceStore` you pass (without one, nothing stops a second run), and calls the
+  function you pass. The reference service returns
+  decisions; it executes nothing.
 - **Gates as witnesses.** A gate signs what happened after an admission (`completed`, `paid`, or an
   adverse outcome) and posts it to the relay.
 - **Graduated enforcement.** Each action class runs in `monitor` (admit, record what enforcement
   would have done, invite the presenter to earn a record), `step_up` (a policy objection asks for
   a device-bound presentation and a gate-written approval, and admits a narrower scope) or
-  `enforce` (block). Every mode change is sealed into the admission log.
+  `enforce` (block). In monitor, every admitted request carries a decision with its `would_have`,
+  sealed into the admission log: a request with a presentation, one with none or with no live window
+  (it would have been challenged, so `would_have: block`, for `presentation_required`,
+  `session_none` or the window's refusal), and one admitted on a live window. Every mode change,
+  including each mode configured at start, is sealed into the admission log when one is attached
+  (the service attaches one unless `GATE_ADMISSION_LOG=false`).
 
 The full library surface is in [docs/library.md](docs/library.md).
 
@@ -257,7 +299,9 @@ The full library surface is in [docs/library.md](docs/library.md).
 
 The gate operator decides whether to keep an admission log. The service and walkthrough keep it
 by default. Every returned decision writes exactly one receipt: **ALLOW and BLOCK**, including
-unsigned, expired, presenter-mismatch, tier, false-predicate and replay refusals. Disable it with
+unsigned, expired, presenter-mismatch, tier, false-predicate and replay refusals — and, in monitor
+mode, the would-have decision of every request admitted with no presentation or on a live window
+(`without_presentation` in the record; `reverify-admission` re-checks it). Disable it with
 one setting:
 
 ```sh
@@ -338,7 +382,7 @@ an untrusted receipt does not establish its identity.
     "anchor_observations": [],
     "challenge": {
       "audience": "gate.example.com",
-      "challenge": "eb1aa4e5900d7a832fe3362154ab9884f6d6950c7da3f9496b48371c6e8afa43",
+      "challenge": "a43861664249b47c96552efe49deb1a625a86ba083cff1b5c3af207e7fa5c822",
       "expiresAt": 1791591300,
       "issuedAt": 1791590400,
       "predicates": [
@@ -390,15 +434,37 @@ an untrusted receipt does not establish its identity.
         "kid": "gate-k1",
         "type": "domain"
       },
-      "sig": "C4jKFClvuheYo4p9P4yNtkpV4-YErOHO1-S5G3JYE4A9eUMxc4TwLPyvhcDxQ9766HwHwqEF19WhHg65O7ByDA",
+      "return": "https://gate.example.com/gates/counterparty-onboarding/decide",
+      "sig": "S2FlavBnGO69S6Nsw-bqMtqwIpzxHEZwjJ_STEl-SGtwWO1YTTxoVqGiYWRcjv8GKF4U5oTJQh2BO06334zICA",
       "v": 1
+    },
+    "context": {
+      "approval": null,
+      "gate_state_reasons": [],
+      "mode": "enforce",
+      "request_key_thumbprint": null
     },
     "decision": {
       "action": "Let an agent this system has never met act for the first time",
       "at": "2026-10-10T00:00:00.000Z",
+      "binding": {
+        "device": {
+          "bound": true,
+          "bound_via": "registration",
+          "continuity_days": 372,
+          "device_ref": "lSASKDduOot275z8YmZkMJrRrwuuBRqWUpsRopMGPw8",
+          "non_exportability": "attested",
+          "scheme": "tpm2_quote",
+          "witnessed_share_bps": 7400
+        },
+        "request_key_thumbprint": null,
+        "session_content": "clean",
+        "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I"
+      },
       "decision": "allow",
       "disclosures": [],
       "gate": "gate.example.com",
+      "mode": "enforce",
       "policy": "counterparty-onboarding",
       "predicates": [
         {
@@ -519,6 +585,16 @@ an untrusted receipt does not establish its identity.
                 ],
                 "source": "disclosed",
                 "text": "48,210 acts in its hash chain."
+              },
+              {
+                "fields": [
+                  "device.bound",
+                  "device.non_exportability",
+                  "device.continuity_days",
+                  "device.witnessed_share_bps"
+                ],
+                "source": "disclosed",
+                "text": "Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts."
               }
             ]
           },
@@ -571,6 +647,13 @@ an untrusted receipt does not establish its identity.
                 ],
                 "source": "disclosed",
                 "text": "100% of its work in the last 90 days is hardware-rooted."
+              },
+              {
+                "fields": [
+                  "session.content"
+                ],
+                "source": "disclosed",
+                "text": "The session read only input its device witnessed."
               }
             ]
           },
@@ -584,7 +667,7 @@ an untrusted receipt does not establish its identity.
                   "standing.adverse_events_365d"
                 ],
                 "source": "standing",
-                "text": "One adverse event on record: a bond it posted expired \u2014 none in the last 90 days, within the last year. It stays in every presentation this actor makes."
+                "text": "One adverse event on record: a bond it posted expired — none in the last 90 days, within the last year. It stays in every presentation this actor makes."
               },
               {
                 "fields": [
@@ -671,6 +754,7 @@ an untrusted receipt does not establish its identity.
           }
         ]
       },
+      "scope": "full",
       "standing": {
         "adverse_events": 1,
         "adverse_events_30d": 0,
@@ -688,15 +772,16 @@ an untrusted receipt does not establish its identity.
         "onchain_checked": false,
         "relay": "skipped",
         "replay": "first"
-      }
+      },
+      "would_have": "allow"
     },
     "gate_public_jwk": {
       "crv": "Ed25519",
       "kid": "gate-k1",
       "kty": "OKP",
-      "x": "r4j16CEDAfi3C8I4MqiflU0NVfyr-UGliEvtdzdRtUo"
+      "x": "4MKHFwaed8lshvoY6j7ItJlhyVO47dlPdWxqCLG4Z5g"
     },
-    "id": "01b2d425-7e88-4c6e-a5f2-3efd46cc642d",
+    "id": "69368743-cce2-4d92-a8eb-dd031c11f856",
     "kind": "provian-gate-admission.v1",
     "policy": {
       "action": "Let an agent this system has never met act for the first time",
@@ -748,8 +833,8 @@ an untrusted receipt does not establish its identity.
       ],
       "slug": "counterparty-onboarding"
     },
-    "received_at": "2026-10-29T21:11:58.509Z",
-    "token": "eyJ0aWVyIjoicmVwdXRhdGlvbiIsInBheWxvYWQiOnsidiI6MiwidGllciI6InJlcHV0YXRpb24iLCJpc3MiOiJodHRwczovL3Byb3ZpYW4uYWkiLCJzdWIiOiJ3YWxsZXRfYXdfaWxsdXN0cmF0aXZlX2VzdGFibGlzaGVkIiwicHJlc2VudGVyX2FkZHJlc3MiOiIweDk0OTNjMzFkNWFiZjY2YWMyNTkxMmFiMDhlZGNlZTZlMDA0ZTE3ODMiLCJhdWQiOiJnYXRlLmV4YW1wbGUuY29tIiwiY2hhbCI6ImViMWFhNGU1OTAwZDdhODMyZmUzMzYyMTU0YWI5ODg0ZjZkNjk1MGM3ZGEzZjk0OTZiNDgzNzFjNmU4YWZhNDMiLCJpYXQiOjE3OTE1OTA0MDAsImV4cCI6MTc5MTU5MDcwMCwianRpIjoicHJlc18xYjI4ZGQ3MDM1YjhiYzRhIiwiYnVybl9pZCI6IjAyNjI3M2ZhOWYzNTVmOWRjZTEzNDM4NmI3NDdmNjc1MmNjOGUwNzI5MmY0NzQ4N2ZlNjUyYTAyZDAzMDJiNTYiLCJwcmVzZW50ZXJfcG9wIjp7InNjaGVtZSI6ImVjZHNhX3NoYTI1Nl9zZWNwMjU2azEiLCJzaWduYXR1cmUiOiIzMDQ1MDIyMTAwZDNkZTMwMTliNDI2NzgwM2JkYmVlODE1Y2M0YzZjYjhjYzE1ZTYxNzY1ZWFlYTE2OTUxM2Q3YjVkYzJhOTc3NDAyMjAyYWQ4NmQ0NzJhZGU4YzFhYWQxZWFkY2NiNDdhNzM5ZDAwYmIzZTJmMzdlYWFlY2UyZTZlNWQyODM0OGRhNmNmIiwicHVia2V5IjoiYmFjOGQ4ODdjYTcxMTQxNDA1NjVlNGVhMGIxMzMwMDY3NTQxNjE1MzYxYjMyNGQ4OWZjZmY5ZDU3MWRjMGU0ZTFkYjA0OGY2Njg0ZGZlZGUxMmFiMDYxNDY1NDdiNjZkNjY2MmNhNWY3Nzk5ZjM4NGViOGU2MzM5ZGIwMTVmMzcifSwicmVwdXRhdGlvbiI6eyJmYWN0cyI6eyJzdGFuZGluZy5hZHZlcnNlX2V2ZW50cyI6MSwic3RhbmRpbmcuYWR2ZXJzZV9ldmVudHNfMzBkIjowLCJzdGFuZGluZy5hZHZlcnNlX2V2ZW50c185MGQiOjAsInN0YW5kaW5nLmFkdmVyc2VfZXZlbnRzXzM2NWQiOjEsInN0YW5kaW5nLmJvbmRfYWN0aXZlIjoxLCJzdGFuZGluZy5vcGVuX2JvbmRfY2xhaW1zX2FnYWluc3QiOjAsInN0YW5kaW5nLmludmFsaWRhdGlvbl9hY3RpdmUiOjAsInN0YW5kaW5nLmJvbmRfZXhwaXJlZCI6MSwiYWN0b3IuaXNfYWdlbnQiOjEsImNvbnRpbnVpdHkuZmlyc3Rfc2Vlbl9tcyI6MTc1NDM1MjAwMDAwMCwiY29udGludWl0eS5sYXN0X3NlZW5fbXMiOjE3OTE1ODY4MDAwMDAsImNvbnRpbnVpdHkuY2hhaW5fZGVwdGgiOjQ4MjEwLCJjb250aW51aXR5LmFjdGl2ZV9kYXlzXzMwZCI6MjksImNvbnRpbnVpdHkuYWN0aXZlX2RheXNfMzY1ZCI6MzE4LCJjb250aW51aXR5LnN0cmVha19kYXlzIjo0MSwiY29udGludWl0eS5yZWdpc3RlcmVkX2RldmljZXMiOjMsImFjY291bnRhYmlsaXR5LnN1cGVydmlzZWRfdHVybnMiOjE1MzEyLCJ3b3JrLnRvdGFsIjo0ODIxMCwid29yay53aXRuZXNzZWQiOjQ3OTY0LCJ3b3JrLmNvbXB1dGUuZm9yZ2Vfd2l0bmVzc2VkIjoxMjg0LCJ3b3JrLmhhcmR3YXJlX3Jvb3RlZCI6MjE2NDAsIndvcmsuaGFyZHdhcmVfcm9vdGVkXzkwZCI6OTQxMiwic2hhcmUud2l0bmVzc185MGQuaGFyZHdhcmVfcm9vdGVkIjoxMDAwMCwiY29tcG9zaXRpb24uYXR0ZXN0ZWRfaXNzdWVycyI6MSwiY29tcG9zaXRpb24ubWVhc3VyZW1lbnRzIjoxLCJjb21wb3NpdGlvbi5hdHRlc3RlZF9yZWdpb25zIjoxLCJjb21wb3NpdGlvbi5pc3N1ZXIuNTk0NzU5NTk0YjliNjE1MjRmNmM4ZWY2NjhmNzE3N2Y3YjkwNjZiYzA2NzRmMmY0OWZlOWUwNTJiZTc4YmViMiI6MjE2NDAsImNvbXBvc2l0aW9uLm1lYXN1cmVtZW50LnNoYTI1Njo5ZjJjMWE3ZTBkNGI2YzhlM2E1ZjdkOWIxYzNlNWE3ZjJkNGI2YzhlMGExZjNkNWI3YzllMWEzZjVkN2I5YzFlIjoyMTY0MCwiY29tcG9zaXRpb24ucmVnaW9uLnVzLWNlbnRyYWwxIjoyMTY0MCwic2hhcmUuaXNzdWVyXzkwZC41OTQ3NTk1OTRiOWI2MTUyNGY2YzhlZjY2OGY3MTc3ZjdiOTA2NmJjMDY3NGYyZjQ5ZmU5ZTA1MmJlNzhiZWIyIjoxMDAwMCwic2hhcmUubWVhc3VyZW1lbnRfOTBkLnNoYTI1Njo5ZjJjMWE3ZTBkNGI2YzhlM2E1ZjdkOWIxYzNlNWE3ZjJkNGI2YzhlMGExZjNkNWI3YzllMWEzZjVkN2I5YzFlIjoxMDAwMCwic2hhcmUucmVnaW9uXzkwZC51cy1jZW50cmFsMSI6MTAwMDAsImNvbnN1bXB0aW9uLmVkZ2VzIjoyOTQxLCJjb3VwbGluZy5kaXN0aW5jdF9vd25lcnMiOjIzMCwiY291cGxpbmcuaW5kZXBlbmRlbnRfb3duZXJzIjoyMTIsIm1vbmV5LndpdG5lc3NlZF9pbmJvdW5kIjo2NDAsIm1vbmV5LndpdG5lc3NlZF9pbmJvdW5kXzkwZCI6NzEsIm1vbmV5LmluZGVwZW5kZW50X3BheWVycyI6MTE4LCJtb25leS5pbmRlcGVuZGVudF9wYXllcnNfOTBkIjoxOSwibW9uZXkud2l0bmVzc2VkX2ZpbmFuY2lhbCI6MTEyMiwibW9uZXkud2l0bmVzc2VkX2ZpbmFuY2lhbF85MGQiOjE4NCwibW9uZXkucHJvbWlzZXNfZnVsZmlsbGVkIjozMSwibW9uZXkucHJvbWlzZXNfZGVmYXVsdGVkIjowLCJtb25leS5lc2Nyb3dzX2NvbXBsZXRlZF9hc19wcm92aWRlciI6NDR9LCJwcmVkaWNhdGVzIjpbeyJmaWVsZCI6ImNvbnRpbnVpdHkuYWN0aXZlX2RheXMiLCJvcCI6Imd0ZSIsInRocmVzaG9sZCI6MzAsInJlc3VsdCI6dHJ1ZX0seyJmaWVsZCI6ImNvbnRpbnVpdHkuYWN0aXZlX2RheXNfOTBkIiwib3AiOiJndGUiLCJ0aHJlc2hvbGQiOjEwLCJyZXN1bHQiOnRydWV9LHsiZmllbGQiOiJ3b3JrLndpdG5lc3NlZF85MGQiLCJvcCI6Imd0ZSIsInRocmVzaG9sZCI6MjUsInJlc3VsdCI6dHJ1ZX0seyJmaWVsZCI6ImNvbnN1bXB0aW9uLmluZGVwZW5kZW50X3BhcnRpZXMiLCJvcCI6Imd0ZSIsInRocmVzaG9sZCI6MywicmVzdWx0Ijp0cnVlfSx7ImZpZWxkIjoiYWNjb3VudGFiaWxpdHkuaHVtYW5fYmVuZWZpY2lhcnkiLCJvcCI6ImVxIiwidGhyZXNob2xkIjoxLCJyZXN1bHQiOnRydWV9LHsiZmllbGQiOiJzdGFuZGluZy5hZHZlcnNlX2V2ZW50c185MGQiLCJvcCI6ImluIiwic2V0IjpbMF0sInJlc3VsdCI6dHJ1ZX0seyJmaWVsZCI6InN0YW5kaW5nLm9wZW5fYm9uZF9jbGFpbXNfYWdhaW5zdCIsIm9wIjoiZXEiLCJ0aHJlc2hvbGQiOjAsInJlc3VsdCI6dHJ1ZX0seyJmaWVsZCI6InN0YW5kaW5nLmludmFsaWRhdGlvbl9hY3RpdmUiLCJvcCI6ImVxIiwidGhyZXNob2xkIjowLCJyZXN1bHQiOnRydWV9XSwicmVkYWN0ZWQiOltdfSwiY2hhbF9leHAiOjE3OTE1OTEzMDAsInJlcXVlc3RlciI6eyJ0eXBlIjoiZG9tYWluIiwiaWQiOiJnYXRlLmV4YW1wbGUuY29tIn19LCJwcm92aWFuX2p3cyI6ImV5SmhiR2NpT2lKRlpFUlRRU0lzSW10cFpDSTZJbWxzYkhWemRISmhkR2wyWlMxcGMzTjFaWEl0YXpFaUxDSjBlWEFpT2lKd2NtOTJhV0Z1TFhCeVpYTmxiblJoZEdsdmJpdHFkM1FpZlEuZXlKMklqb3lMQ0owYVdWeUlqb2ljbVZ3ZFhSaGRHbHZiaUlzSW1semN5STZJbWgwZEhCek9pOHZjSEp2ZG1saGJpNWhhU0lzSW5OMVlpSTZJbmRoYkd4bGRGOWhkMTlwYkd4MWMzUnlZWFJwZG1WZlpYTjBZV0pzYVhOb1pXUWlMQ0p3Y21WelpXNTBaWEpmWVdSa2NtVnpjeUk2SWpCNE9UUTVNMk16TVdRMVlXSm1OalpoWXpJMU9URXlZV0l3T0dWa1kyVmxObVV3TURSbE1UYzRNeUlzSW1GMVpDSTZJbWRoZEdVdVpYaGhiWEJzWlM1amIyMGlMQ0pqYUdGc0lqb2laV0l4WVdFMFpUVTVNREJrTjJFNE16Sm1aVE16TmpJeE5UUmhZams0T0RSbU5tUTJPVFV3WXpka1lUTm1PVFE1Tm1JME9ETTNNV00yWlRoaFptRTBNeUlzSW1saGRDSTZNVGM1TVRVNU1EUXdNQ3dpWlhod0lqb3hOemt4TlRrd056QXdMQ0pxZEdraU9pSndjbVZ6WHpGaU1qaGtaRGN3TXpWaU9HSmpOR0VpTENKaWRYSnVYMmxrSWpvaU1ESTJNamN6Wm1FNVpqTTFOV1k1WkdObE1UTTBNemcyWWpjME4yWTJOelV5WTJNNFpUQTNNamt5WmpRM05EZzNabVUyTlRKaE1ESmtNRE13TW1JMU5pSXNJbkJ5WlhObGJuUmxjbDl3YjNBaU9uc2ljMk5vWlcxbElqb2laV05rYzJGZmMyaGhNalUyWDNObFkzQXlOVFpyTVNJc0luTnBaMjVoZEhWeVpTSTZJak13TkRVd01qSXhNREJrTTJSbE16QXhPV0kwTWpZM09EQXpZbVJpWldVNE1UVmpZelJqTm1OaU9HTmpNVFZsTmpFM05qVmxZV1ZoTVRZNU5URXpaRGRpTldSak1tRTVOemMwTURJeU1ESmhaRGcyWkRRM01tRmtaVGhqTVdGaFpERmxZV1JqWTJJME4yRTNNemxrTURCaVlqTmxNbVl6TjJWaFlXVmpaVEpsTm1VMVpESTRNelE0WkdFMlkyWWlMQ0p3ZFdKclpYa2lPaUppWVdNNFpEZzROMk5oTnpFeE5ERTBNRFUyTldVMFpXRXdZakV6TXpBd05qYzFOREUyTVRVek5qRmlNekkwWkRnNVptTm1aamxrTlRjeFpHTXdaVFJsTVdSaU1EUTRaalkyT0RSa1ptVmtaVEV5WVdJd05qRTBOalUwTjJJMk5tUTJOall5WTJFMVpqYzNPVGxtTXpnMFpXSTRaVFl6TXpsa1lqQXhOV1l6TnlKOUxDSnlaWEIxZEdGMGFXOXVJanA3SW1aaFkzUnpJanA3SW5OMFlXNWthVzVuTG1Ga2RtVnljMlZmWlhabGJuUnpJam94TENKemRHRnVaR2x1Wnk1aFpIWmxjbk5sWDJWMlpXNTBjMTh6TUdRaU9qQXNJbk4wWVc1a2FXNW5MbUZrZG1WeWMyVmZaWFpsYm5Selh6a3daQ0k2TUN3aWMzUmhibVJwYm1jdVlXUjJaWEp6WlY5bGRtVnVkSE5mTXpZMVpDSTZNU3dpYzNSaGJtUnBibWN1WW05dVpGOWhZM1JwZG1VaU9qRXNJbk4wWVc1a2FXNW5MbTl3Wlc1ZlltOXVaRjlqYkdGcGJYTmZZV2RoYVc1emRDSTZNQ3dpYzNSaGJtUnBibWN1YVc1MllXeHBaR0YwYVc5dVgyRmpkR2wyWlNJNk1Dd2ljM1JoYm1ScGJtY3VZbTl1WkY5bGVIQnBjbVZrSWpveExDSmhZM1J2Y2k1cGMxOWhaMlZ1ZENJNk1Td2lZMjl1ZEdsdWRXbDBlUzVtYVhKemRGOXpaV1Z1WDIxeklqb3hOelUwTXpVeU1EQXdNREF3TENKamIyNTBhVzUxYVhSNUxteGhjM1JmYzJWbGJsOXRjeUk2TVRjNU1UVTROamd3TURBd01Dd2lZMjl1ZEdsdWRXbDBlUzVqYUdGcGJsOWtaWEIwYUNJNk5EZ3lNVEFzSW1OdmJuUnBiblZwZEhrdVlXTjBhWFpsWDJSaGVYTmZNekJrSWpveU9Td2lZMjl1ZEdsdWRXbDBlUzVoWTNScGRtVmZaR0Y1YzE4ek5qVmtJam96TVRnc0ltTnZiblJwYm5WcGRIa3VjM1J5WldGclgyUmhlWE1pT2pReExDSmpiMjUwYVc1MWFYUjVMbkpsWjJsemRHVnlaV1JmWkdWMmFXTmxjeUk2TXl3aVlXTmpiM1Z1ZEdGaWFXeHBkSGt1YzNWd1pYSjJhWE5sWkY5MGRYSnVjeUk2TVRVek1USXNJbmR2Y21zdWRHOTBZV3dpT2pRNE1qRXdMQ0ozYjNKckxuZHBkRzVsYzNObFpDSTZORGM1TmpRc0luZHZjbXN1WTI5dGNIVjBaUzVtYjNKblpWOTNhWFJ1WlhOelpXUWlPakV5T0RRc0luZHZjbXN1YUdGeVpIZGhjbVZmY205dmRHVmtJam95TVRZME1Dd2lkMjl5YXk1b1lYSmtkMkZ5WlY5eWIyOTBaV1JmT1RCa0lqbzVOREV5TENKemFHRnlaUzUzYVhSdVpYTnpYemt3WkM1b1lYSmtkMkZ5WlY5eWIyOTBaV1FpT2pFd01EQXdMQ0pqYjIxd2IzTnBkR2x2Ymk1aGRIUmxjM1JsWkY5cGMzTjFaWEp6SWpveExDSmpiMjF3YjNOcGRHbHZiaTV0WldGemRYSmxiV1Z1ZEhNaU9qRXNJbU52YlhCdmMybDBhVzl1TG1GMGRHVnpkR1ZrWDNKbFoybHZibk1pT2pFc0ltTnZiWEJ2YzJsMGFXOXVMbWx6YzNWbGNpNDFPVFEzTlRrMU9UUmlPV0kyTVRVeU5HWTJZemhsWmpZMk9HWTNNVGMzWmpkaU9UQTJObUpqTURZM05HWXlaalE1Wm1VNVpUQTFNbUpsTnpoaVpXSXlJam95TVRZME1Dd2lZMjl0Y0c5emFYUnBiMjR1YldWaGMzVnlaVzFsYm5RdWMyaGhNalUyT2psbU1tTXhZVGRsTUdRMFlqWmpPR1V6WVRWbU4yUTVZakZqTTJVMVlUZG1NbVEwWWpaak9HVXdZVEZtTTJRMVlqZGpPV1V4WVRObU5XUTNZamxqTVdVaU9qSXhOalF3TENKamIyMXdiM05wZEdsdmJpNXlaV2RwYjI0dWRYTXRZMlZ1ZEhKaGJERWlPakl4TmpRd0xDSnphR0Z5WlM1cGMzTjFaWEpmT1RCa0xqVTVORGMxT1RVNU5HSTVZall4TlRJMFpqWmpPR1ZtTmpZNFpqY3hOemRtTjJJNU1EWTJZbU13TmpjMFpqSm1ORGxtWlRsbE1EVXlZbVUzT0dKbFlqSWlPakV3TURBd0xDSnphR0Z5WlM1dFpXRnpkWEpsYldWdWRGODVNR1F1YzJoaE1qVTJPamxtTW1NeFlUZGxNR1EwWWpaak9HVXpZVFZtTjJRNVlqRmpNMlUxWVRkbU1tUTBZalpqT0dVd1lURm1NMlExWWpkak9XVXhZVE5tTldRM1lqbGpNV1VpT2pFd01EQXdMQ0p6YUdGeVpTNXlaV2RwYjI1Zk9UQmtMblZ6TFdObGJuUnlZV3d4SWpveE1EQXdNQ3dpWTI5dWMzVnRjSFJwYjI0dVpXUm5aWE1pT2pJNU5ERXNJbU52ZFhCc2FXNW5MbVJwYzNScGJtTjBYMjkzYm1WeWN5STZNak13TENKamIzVndiR2x1Wnk1cGJtUmxjR1Z1WkdWdWRGOXZkMjVsY25NaU9qSXhNaXdpYlc5dVpYa3VkMmwwYm1WemMyVmtYMmx1WW05MWJtUWlPalkwTUN3aWJXOXVaWGt1ZDJsMGJtVnpjMlZrWDJsdVltOTFibVJmT1RCa0lqbzNNU3dpYlc5dVpYa3VhVzVrWlhCbGJtUmxiblJmY0dGNVpYSnpJam94TVRnc0ltMXZibVY1TG1sdVpHVndaVzVrWlc1MFgzQmhlV1Z5YzE4NU1HUWlPakU1TENKdGIyNWxlUzUzYVhSdVpYTnpaV1JmWm1sdVlXNWphV0ZzSWpveE1USXlMQ0p0YjI1bGVTNTNhWFJ1WlhOelpXUmZabWx1WVc1amFXRnNYemt3WkNJNk1UZzBMQ0p0YjI1bGVTNXdjbTl0YVhObGMxOW1kV3htYVd4c1pXUWlPak14TENKdGIyNWxlUzV3Y205dGFYTmxjMTlrWldaaGRXeDBaV1FpT2pBc0ltMXZibVY1TG1WelkzSnZkM05mWTI5dGNHeGxkR1ZrWDJGelgzQnliM1pwWkdWeUlqbzBOSDBzSW5CeVpXUnBZMkYwWlhNaU9sdDdJbVpwWld4a0lqb2lZMjl1ZEdsdWRXbDBlUzVoWTNScGRtVmZaR0Y1Y3lJc0ltOXdJam9pWjNSbElpd2lkR2h5WlhOb2IyeGtJam96TUN3aWNtVnpkV3gwSWpwMGNuVmxmU3g3SW1acFpXeGtJam9pWTI5dWRHbHVkV2wwZVM1aFkzUnBkbVZmWkdGNWMxODVNR1FpTENKdmNDSTZJbWQwWlNJc0luUm9jbVZ6YUc5c1pDSTZNVEFzSW5KbGMzVnNkQ0k2ZEhKMVpYMHNleUptYVdWc1pDSTZJbmR2Y21zdWQybDBibVZ6YzJWa1h6a3daQ0lzSW05d0lqb2laM1JsSWl3aWRHaHlaWE5vYjJ4a0lqb3lOU3dpY21WemRXeDBJanAwY25WbGZTeDdJbVpwWld4a0lqb2lZMjl1YzNWdGNIUnBiMjR1YVc1a1pYQmxibVJsYm5SZmNHRnlkR2xsY3lJc0ltOXdJam9pWjNSbElpd2lkR2h5WlhOb2IyeGtJam96TENKeVpYTjFiSFFpT25SeWRXVjlMSHNpWm1sbGJHUWlPaUpoWTJOdmRXNTBZV0pwYkdsMGVTNW9kVzFoYmw5aVpXNWxabWxqYVdGeWVTSXNJbTl3SWpvaVpYRWlMQ0owYUhKbGMyaHZiR1FpT2pFc0luSmxjM1ZzZENJNmRISjFaWDBzZXlKbWFXVnNaQ0k2SW5OMFlXNWthVzVuTG1Ga2RtVnljMlZmWlhabGJuUnpYemt3WkNJc0ltOXdJam9pYVc0aUxDSnpaWFFpT2xzd1hTd2ljbVZ6ZFd4MElqcDBjblZsZlN4N0ltWnBaV3hrSWpvaWMzUmhibVJwYm1jdWIzQmxibDlpYjI1a1gyTnNZV2x0YzE5aFoyRnBibk4wSWl3aWIzQWlPaUpsY1NJc0luUm9jbVZ6YUc5c1pDSTZNQ3dpY21WemRXeDBJanAwY25WbGZTeDdJbVpwWld4a0lqb2ljM1JoYm1ScGJtY3VhVzUyWVd4cFpHRjBhVzl1WDJGamRHbDJaU0lzSW05d0lqb2laWEVpTENKMGFISmxjMmh2YkdRaU9qQXNJbkpsYzNWc2RDSTZkSEoxWlgxZExDSnlaV1JoWTNSbFpDSTZXMTE5TENKamFHRnNYMlY0Y0NJNk1UYzVNVFU1TVRNd01Dd2ljbVZ4ZFdWemRHVnlJanA3SW5SNWNHVWlPaUprYjIxaGFXNGlMQ0pwWkNJNkltZGhkR1V1WlhoaGJYQnNaUzVqYjIwaWZYMC40NERER1NRdGlRWWZOaFUzRnRKSjd6R2U5Nktwel84WWJLQWs3TFBwdWU1WmwyOF9BTUI1anZPNFNDOUNUUUthMWdDY0FVa256bnptYlo3RktGbl9CZyJ9",
+    "received_at": "2026-12-14T16:10:17.230Z",
+    "token": "eyJ0aWVyIjoicmVwdXRhdGlvbiIsInBheWxvYWQiOnsidiI6MiwidGllciI6InJlcHV0YXRpb24iLCJpc3MiOiJodHRwczovL3Byb3ZpYW4uYWkiLCJzdWIiOiJ3YWxsZXRfYXdfaWxsdXN0cmF0aXZlX2VzdGFibGlzaGVkIiwicHJlc2VudGVyX2FkZHJlc3MiOiIweDk0OTNjMzFkNWFiZjY2YWMyNTkxMmFiMDhlZGNlZTZlMDA0ZTE3ODMiLCJhdWQiOiJnYXRlLmV4YW1wbGUuY29tIiwiY2hhbCI6ImE0Mzg2MTY2NDI0OWI0N2M5NjU1MmVmZTQ5ZGViMWE2MjVhODZiYTA4M2NmZjFiNWMzYWYyMDdlN2ZhNWM4MjIiLCJpYXQiOjE3OTE1OTA0MDAsImV4cCI6MTc5MTU5MDcwMCwianRpIjoicHJlc18yZjcwMGViMjAzZTM3ZTU3IiwiYnVybl9pZCI6IjAyNjI3M2ZhOWYzNTVmOWRjZTEzNDM4NmI3NDdmNjc1MmNjOGUwNzI5MmY0NzQ4N2ZlNjUyYTAyZDAzMDJiNTYiLCJwcmVzZW50ZXJfcG9wIjp7InNjaGVtZSI6ImVjZHNhX3NoYTI1Nl9zZWNwMjU2azEiLCJzaWduYXR1cmUiOiIzMDQ1MDIyMDYzZjI1NmVjZTk5MDZlMGY4NzFiNjQ3M2JjZjRhZTJmNTg4ODVlMDUxMWE1YWI2MGQzMmZkYmQwNmNhYTllYTYwMjIxMDBjNDcwOTcwMzNiODc4ZDI4ZjE4MDFiMzA0Y2U1YzU5OTQ1M2ZmMjNhNWZiMGQ2NmYyMTM0MDc0Mjc1MTM5YTcxIiwicHVia2V5IjoiYmFjOGQ4ODdjYTcxMTQxNDA1NjVlNGVhMGIxMzMwMDY3NTQxNjE1MzYxYjMyNGQ4OWZjZmY5ZDU3MWRjMGU0ZTFkYjA0OGY2Njg0ZGZlZGUxMmFiMDYxNDY1NDdiNjZkNjY2MmNhNWY3Nzk5ZjM4NGViOGU2MzM5ZGIwMTVmMzcifSwicmVwdXRhdGlvbiI6eyJmYWN0cyI6eyJzdGFuZGluZy5hZHZlcnNlX2V2ZW50cyI6MSwic3RhbmRpbmcuYWR2ZXJzZV9ldmVudHNfMzBkIjowLCJzdGFuZGluZy5hZHZlcnNlX2V2ZW50c185MGQiOjAsInN0YW5kaW5nLmFkdmVyc2VfZXZlbnRzXzM2NWQiOjEsInN0YW5kaW5nLmJvbmRfYWN0aXZlIjoxLCJzdGFuZGluZy5vcGVuX2JvbmRfY2xhaW1zX2FnYWluc3QiOjAsInN0YW5kaW5nLmludmFsaWRhdGlvbl9hY3RpdmUiOjAsInN0YW5kaW5nLmFkdmVyc2VfZ2F0ZV9vdXRjb21lcyI6MCwic3RhbmRpbmcuY29udGVzdGVkX2dhdGVfb3V0Y29tZXMiOjAsInN0YW5kaW5nLmJvbmRfZXhwaXJlZCI6MSwiYWN0b3IuaXNfYWdlbnQiOjEsImNvbnRpbnVpdHkuZmlyc3Rfc2Vlbl9tcyI6MTc1NDM1MjAwMDAwMCwiY29udGludWl0eS5sYXN0X3NlZW5fbXMiOjE3OTE1ODY4MDAwMDAsImNvbnRpbnVpdHkuY2hhaW5fZGVwdGgiOjQ4MjEwLCJjb250aW51aXR5LmFjdGl2ZV9kYXlzXzMwZCI6MjksImNvbnRpbnVpdHkuYWN0aXZlX2RheXNfMzY1ZCI6MzE4LCJjb250aW51aXR5LnN0cmVha19kYXlzIjo0MSwiY29udGludWl0eS5yZWdpc3RlcmVkX2RldmljZXMiOjMsImFjY291bnRhYmlsaXR5LnN1cGVydmlzZWRfdHVybnMiOjE1MzEyLCJ3b3JrLnRvdGFsIjo0ODIxMCwid29yay53aXRuZXNzZWQiOjQ3OTY0LCJ3b3JrLmNvbXB1dGUuZm9yZ2Vfd2l0bmVzc2VkIjoxMjg0LCJ3b3JrLmhhcmR3YXJlX3Jvb3RlZCI6MjE2NDAsIndvcmsuaGFyZHdhcmVfcm9vdGVkXzkwZCI6OTQxMiwic2hhcmUud2l0bmVzc185MGQuaGFyZHdhcmVfcm9vdGVkIjoxMDAwMCwiY29tcG9zaXRpb24uYXR0ZXN0ZWRfaXNzdWVycyI6MSwiY29tcG9zaXRpb24ubWVhc3VyZW1lbnRzIjoxLCJjb21wb3NpdGlvbi5hdHRlc3RlZF9yZWdpb25zIjoxLCJjb21wb3NpdGlvbi5pc3N1ZXIuNTk0NzU5NTk0YjliNjE1MjRmNmM4ZWY2NjhmNzE3N2Y3YjkwNjZiYzA2NzRmMmY0OWZlOWUwNTJiZTc4YmViMiI6MjE2NDAsImNvbXBvc2l0aW9uLm1lYXN1cmVtZW50LnNoYTI1Njo5ZjJjMWE3ZTBkNGI2YzhlM2E1ZjdkOWIxYzNlNWE3ZjJkNGI2YzhlMGExZjNkNWI3YzllMWEzZjVkN2I5YzFlIjoyMTY0MCwiY29tcG9zaXRpb24ucmVnaW9uLnVzLWNlbnRyYWwxIjoyMTY0MCwic2hhcmUuaXNzdWVyXzkwZC41OTQ3NTk1OTRiOWI2MTUyNGY2YzhlZjY2OGY3MTc3ZjdiOTA2NmJjMDY3NGYyZjQ5ZmU5ZTA1MmJlNzhiZWIyIjoxMDAwMCwic2hhcmUubWVhc3VyZW1lbnRfOTBkLnNoYTI1Njo5ZjJjMWE3ZTBkNGI2YzhlM2E1ZjdkOWIxYzNlNWE3ZjJkNGI2YzhlMGExZjNkNWI3YzllMWEzZjVkN2I5YzFlIjoxMDAwMCwic2hhcmUucmVnaW9uXzkwZC51cy1jZW50cmFsMSI6MTAwMDAsImNvbnN1bXB0aW9uLmVkZ2VzIjoyOTQxLCJjb3VwbGluZy5kaXN0aW5jdF9vd25lcnMiOjIzMCwiY291cGxpbmcuaW5kZXBlbmRlbnRfb3duZXJzIjoyMTIsIm1vbmV5LndpdG5lc3NlZF9pbmJvdW5kIjo2NDAsIm1vbmV5LndpdG5lc3NlZF9pbmJvdW5kXzkwZCI6NzEsIm1vbmV5LmluZGVwZW5kZW50X3BheWVycyI6MTE4LCJtb25leS5pbmRlcGVuZGVudF9wYXllcnNfOTBkIjoxOSwibW9uZXkud2l0bmVzc2VkX2ZpbmFuY2lhbCI6MTEyMiwibW9uZXkud2l0bmVzc2VkX2ZpbmFuY2lhbF85MGQiOjE4NCwibW9uZXkucHJvbWlzZXNfZnVsZmlsbGVkIjozMSwibW9uZXkucHJvbWlzZXNfZGVmYXVsdGVkIjowLCJtb25leS5lc2Nyb3dzX2NvbXBsZXRlZF9hc19wcm92aWRlciI6NDQsImRldmljZS5ib3VuZCI6MSwiZGV2aWNlLmNvbnRpbnVpdHlfZGF5cyI6MzcyLCJkZXZpY2Uud2l0bmVzc2VkX3NoYXJlX2JwcyI6NzQwMCwiZGV2aWNlLm5vbl9leHBvcnRhYmlsaXR5IjoyLCJzZXNzaW9uLmNvbnRlbnQiOjJ9LCJwcmVkaWNhdGVzIjpbeyJmaWVsZCI6ImNvbnRpbnVpdHkuYWN0aXZlX2RheXMiLCJvcCI6Imd0ZSIsInRocmVzaG9sZCI6MzAsInJlc3VsdCI6dHJ1ZX0seyJmaWVsZCI6ImNvbnRpbnVpdHkuYWN0aXZlX2RheXNfOTBkIiwib3AiOiJndGUiLCJ0aHJlc2hvbGQiOjEwLCJyZXN1bHQiOnRydWV9LHsiZmllbGQiOiJ3b3JrLndpdG5lc3NlZF85MGQiLCJvcCI6Imd0ZSIsInRocmVzaG9sZCI6MjUsInJlc3VsdCI6dHJ1ZX0seyJmaWVsZCI6ImNvbnN1bXB0aW9uLmluZGVwZW5kZW50X3BhcnRpZXMiLCJvcCI6Imd0ZSIsInRocmVzaG9sZCI6MywicmVzdWx0Ijp0cnVlfSx7ImZpZWxkIjoiYWNjb3VudGFiaWxpdHkuaHVtYW5fYmVuZWZpY2lhcnkiLCJvcCI6ImVxIiwidGhyZXNob2xkIjoxLCJyZXN1bHQiOnRydWV9LHsiZmllbGQiOiJzdGFuZGluZy5hZHZlcnNlX2V2ZW50c185MGQiLCJvcCI6ImluIiwic2V0IjpbMF0sInJlc3VsdCI6dHJ1ZX0seyJmaWVsZCI6InN0YW5kaW5nLm9wZW5fYm9uZF9jbGFpbXNfYWdhaW5zdCIsIm9wIjoiZXEiLCJ0aHJlc2hvbGQiOjAsInJlc3VsdCI6dHJ1ZX0seyJmaWVsZCI6InN0YW5kaW5nLmludmFsaWRhdGlvbl9hY3RpdmUiLCJvcCI6ImVxIiwidGhyZXNob2xkIjowLCJyZXN1bHQiOnRydWV9XSwicmVkYWN0ZWQiOltdfSwiY2hhbF9leHAiOjE3OTE1OTEzMDAsInJlcXVlc3RlciI6eyJ0eXBlIjoiZG9tYWluIiwiaWQiOiJnYXRlLmV4YW1wbGUuY29tIn0sImRldmljZSI6eyJib3VuZCI6dHJ1ZSwic2NoZW1lIjoidHBtMl9xdW90ZSIsIm5vbl9leHBvcnRhYmlsaXR5IjoiYXR0ZXN0ZWQiLCJkZXZpY2VfcmVmIjoibFNBU0tEZHVPb3QyNzV6OFltWmtNSnJScnd1dUJScVdVcHNSb3BNR1B3OCIsImNvbnRpbnVpdHlfZGF5cyI6MzcyLCJ3aXRuZXNzZWRfc2hhcmVfYnBzIjo3NDAwLCJib3VuZF92aWEiOiJyZWdpc3RyYXRpb24ifSwic2Vzc2lvbl9jb250ZW50IjoiY2xlYW4iLCJzdGFuZGluZ19oYW5kbGUiOiJkNkpvUU5wVW9rVVlUa0xCTjlmTkNmeVB1RjJuRXcybl9WeDlsYjBYbTRJIn0sInByb3ZpYW5fandzIjoiZXlKaGJHY2lPaUpGWkVSVFFTSXNJbXRwWkNJNkltbHNiSFZ6ZEhKaGRHbDJaUzFwYzNOMVpYSXRhekVpTENKMGVYQWlPaUp3Y205MmFXRnVMWEJ5WlhObGJuUmhkR2x2Yml0cWQzUWlmUS5leUoySWpveUxDSjBhV1Z5SWpvaWNtVndkWFJoZEdsdmJpSXNJbWx6Y3lJNkltaDBkSEJ6T2k4dmNISnZkbWxoYmk1aGFTSXNJbk4xWWlJNkluZGhiR3hsZEY5aGQxOXBiR3gxYzNSeVlYUnBkbVZmWlhOMFlXSnNhWE5vWldRaUxDSndjbVZ6Wlc1MFpYSmZZV1JrY21WemN5STZJakI0T1RRNU0yTXpNV1ExWVdKbU5qWmhZekkxT1RFeVlXSXdPR1ZrWTJWbE5tVXdNRFJsTVRjNE15SXNJbUYxWkNJNkltZGhkR1V1WlhoaGJYQnNaUzVqYjIwaUxDSmphR0ZzSWpvaVlUUXpPRFl4TmpZME1qUTVZalEzWXprMk5UVXlaV1psTkRsa1pXSXhZVFl5TldFNE5tSmhNRGd6WTJabU1XSTFZek5oWmpJd04yVTNabUUxWXpneU1pSXNJbWxoZENJNk1UYzVNVFU1TURRd01Dd2laWGh3SWpveE56a3hOVGt3TnpBd0xDSnFkR2tpT2lKd2NtVnpYekptTnpBd1pXSXlNRE5sTXpkbE5UY2lMQ0ppZFhKdVgybGtJam9pTURJMk1qY3pabUU1WmpNMU5XWTVaR05sTVRNME16ZzJZamMwTjJZMk56VXlZMk00WlRBM01qa3laalEzTkRnM1ptVTJOVEpoTURKa01ETXdNbUkxTmlJc0luQnlaWE5sYm5SbGNsOXdiM0FpT25zaWMyTm9aVzFsSWpvaVpXTmtjMkZmYzJoaE1qVTJYM05sWTNBeU5UWnJNU0lzSW5OcFoyNWhkSFZ5WlNJNklqTXdORFV3TWpJd05qTm1NalUyWldObE9Ua3dObVV3WmpnM01XSTJORGN6WW1ObU5HRmxNbVkxT0RnNE5XVXdOVEV4WVRWaFlqWXdaRE15Wm1SaVpEQTJZMkZoT1dWaE5qQXlNakV3TUdNME56QTVOekF6TTJJNE56aGtNamhtTVRnd01XSXpNRFJqWlRWak5UazVORFV6Wm1ZeU0yRTFabUl3WkRZMlpqSXhNelF3TnpReU56VXhNemxoTnpFaUxDSndkV0pyWlhraU9pSmlZV000WkRnNE4yTmhOekV4TkRFME1EVTJOV1UwWldFd1lqRXpNekF3TmpjMU5ERTJNVFV6TmpGaU16STBaRGc1Wm1ObVpqbGtOVGN4WkdNd1pUUmxNV1JpTURRNFpqWTJPRFJrWm1Wa1pURXlZV0l3TmpFME5qVTBOMkkyTm1RMk5qWXlZMkUxWmpjM09UbG1NemcwWldJNFpUWXpNemxrWWpBeE5XWXpOeUo5TENKeVpYQjFkR0YwYVc5dUlqcDdJbVpoWTNSeklqcDdJbk4wWVc1a2FXNW5MbUZrZG1WeWMyVmZaWFpsYm5Seklqb3hMQ0p6ZEdGdVpHbHVaeTVoWkhabGNuTmxYMlYyWlc1MGMxOHpNR1FpT2pBc0luTjBZVzVrYVc1bkxtRmtkbVZ5YzJWZlpYWmxiblJ6WHprd1pDSTZNQ3dpYzNSaGJtUnBibWN1WVdSMlpYSnpaVjlsZG1WdWRITmZNelkxWkNJNk1Td2ljM1JoYm1ScGJtY3VZbTl1WkY5aFkzUnBkbVVpT2pFc0luTjBZVzVrYVc1bkxtOXdaVzVmWW05dVpGOWpiR0ZwYlhOZllXZGhhVzV6ZENJNk1Dd2ljM1JoYm1ScGJtY3VhVzUyWVd4cFpHRjBhVzl1WDJGamRHbDJaU0k2TUN3aWMzUmhibVJwYm1jdVlXUjJaWEp6WlY5bllYUmxYMjkxZEdOdmJXVnpJam93TENKemRHRnVaR2x1Wnk1amIyNTBaWE4wWldSZloyRjBaVjl2ZFhSamIyMWxjeUk2TUN3aWMzUmhibVJwYm1jdVltOXVaRjlsZUhCcGNtVmtJam94TENKaFkzUnZjaTVwYzE5aFoyVnVkQ0k2TVN3aVkyOXVkR2x1ZFdsMGVTNW1hWEp6ZEY5elpXVnVYMjF6SWpveE56VTBNelV5TURBd01EQXdMQ0pqYjI1MGFXNTFhWFI1TG14aGMzUmZjMlZsYmw5dGN5STZNVGM1TVRVNE5qZ3dNREF3TUN3aVkyOXVkR2x1ZFdsMGVTNWphR0ZwYmw5a1pYQjBhQ0k2TkRneU1UQXNJbU52Ym5ScGJuVnBkSGt1WVdOMGFYWmxYMlJoZVhOZk16QmtJam95T1N3aVkyOXVkR2x1ZFdsMGVTNWhZM1JwZG1WZlpHRjVjMTh6TmpWa0lqb3pNVGdzSW1OdmJuUnBiblZwZEhrdWMzUnlaV0ZyWDJSaGVYTWlPalF4TENKamIyNTBhVzUxYVhSNUxuSmxaMmx6ZEdWeVpXUmZaR1YyYVdObGN5STZNeXdpWVdOamIzVnVkR0ZpYVd4cGRIa3VjM1Z3WlhKMmFYTmxaRjkwZFhKdWN5STZNVFV6TVRJc0luZHZjbXN1ZEc5MFlXd2lPalE0TWpFd0xDSjNiM0pyTG5kcGRHNWxjM05sWkNJNk5EYzVOalFzSW5kdmNtc3VZMjl0Y0hWMFpTNW1iM0puWlY5M2FYUnVaWE56WldRaU9qRXlPRFFzSW5kdmNtc3VhR0Z5WkhkaGNtVmZjbTl2ZEdWa0lqb3lNVFkwTUN3aWQyOXlheTVvWVhKa2QyRnlaVjl5YjI5MFpXUmZPVEJrSWpvNU5ERXlMQ0p6YUdGeVpTNTNhWFJ1WlhOelh6a3daQzVvWVhKa2QyRnlaVjl5YjI5MFpXUWlPakV3TURBd0xDSmpiMjF3YjNOcGRHbHZiaTVoZEhSbGMzUmxaRjlwYzNOMVpYSnpJam94TENKamIyMXdiM05wZEdsdmJpNXRaV0Z6ZFhKbGJXVnVkSE1pT2pFc0ltTnZiWEJ2YzJsMGFXOXVMbUYwZEdWemRHVmtYM0psWjJsdmJuTWlPakVzSW1OdmJYQnZjMmwwYVc5dUxtbHpjM1ZsY2k0MU9UUTNOVGsxT1RSaU9XSTJNVFV5TkdZMll6aGxaalkyT0dZM01UYzNaamRpT1RBMk5tSmpNRFkzTkdZeVpqUTVabVU1WlRBMU1tSmxOemhpWldJeUlqb3lNVFkwTUN3aVkyOXRjRzl6YVhScGIyNHViV1ZoYzNWeVpXMWxiblF1YzJoaE1qVTJPamxtTW1NeFlUZGxNR1EwWWpaak9HVXpZVFZtTjJRNVlqRmpNMlUxWVRkbU1tUTBZalpqT0dVd1lURm1NMlExWWpkak9XVXhZVE5tTldRM1lqbGpNV1VpT2pJeE5qUXdMQ0pqYjIxd2IzTnBkR2x2Ymk1eVpXZHBiMjR1ZFhNdFkyVnVkSEpoYkRFaU9qSXhOalF3TENKemFHRnlaUzVwYzNOMVpYSmZPVEJrTGpVNU5EYzFPVFU1TkdJNVlqWXhOVEkwWmpaak9HVm1Oalk0WmpjeE56ZG1OMkk1TURZMlltTXdOamMwWmpKbU5EbG1aVGxsTURVeVltVTNPR0psWWpJaU9qRXdNREF3TENKemFHRnlaUzV0WldGemRYSmxiV1Z1ZEY4NU1HUXVjMmhoTWpVMk9qbG1NbU14WVRkbE1HUTBZalpqT0dVellUVm1OMlE1WWpGak0yVTFZVGRtTW1RMFlqWmpPR1V3WVRGbU0yUTFZamRqT1dVeFlUTm1OV1EzWWpsak1XVWlPakV3TURBd0xDSnphR0Z5WlM1eVpXZHBiMjVmT1RCa0xuVnpMV05sYm5SeVlXd3hJam94TURBd01Dd2lZMjl1YzNWdGNIUnBiMjR1WldSblpYTWlPakk1TkRFc0ltTnZkWEJzYVc1bkxtUnBjM1JwYm1OMFgyOTNibVZ5Y3lJNk1qTXdMQ0pqYjNWd2JHbHVaeTVwYm1SbGNHVnVaR1Z1ZEY5dmQyNWxjbk1pT2pJeE1pd2liVzl1WlhrdWQybDBibVZ6YzJWa1gybHVZbTkxYm1RaU9qWTBNQ3dpYlc5dVpYa3VkMmwwYm1WemMyVmtYMmx1WW05MWJtUmZPVEJrSWpvM01Td2liVzl1WlhrdWFXNWtaWEJsYm1SbGJuUmZjR0Y1WlhKeklqb3hNVGdzSW0xdmJtVjVMbWx1WkdWd1pXNWtaVzUwWDNCaGVXVnljMTg1TUdRaU9qRTVMQ0p0YjI1bGVTNTNhWFJ1WlhOelpXUmZabWx1WVc1amFXRnNJam94TVRJeUxDSnRiMjVsZVM1M2FYUnVaWE56WldSZlptbHVZVzVqYVdGc1h6a3daQ0k2TVRnMExDSnRiMjVsZVM1d2NtOXRhWE5sYzE5bWRXeG1hV3hzWldRaU9qTXhMQ0p0YjI1bGVTNXdjbTl0YVhObGMxOWtaV1poZFd4MFpXUWlPakFzSW0xdmJtVjVMbVZ6WTNKdmQzTmZZMjl0Y0d4bGRHVmtYMkZ6WDNCeWIzWnBaR1Z5SWpvME5Dd2laR1YyYVdObExtSnZkVzVrSWpveExDSmtaWFpwWTJVdVkyOXVkR2x1ZFdsMGVWOWtZWGx6SWpvek56SXNJbVJsZG1salpTNTNhWFJ1WlhOelpXUmZjMmhoY21WZlluQnpJam8zTkRBd0xDSmtaWFpwWTJVdWJtOXVYMlY0Y0c5eWRHRmlhV3hwZEhraU9qSXNJbk5sYzNOcGIyNHVZMjl1ZEdWdWRDSTZNbjBzSW5CeVpXUnBZMkYwWlhNaU9sdDdJbVpwWld4a0lqb2lZMjl1ZEdsdWRXbDBlUzVoWTNScGRtVmZaR0Y1Y3lJc0ltOXdJam9pWjNSbElpd2lkR2h5WlhOb2IyeGtJam96TUN3aWNtVnpkV3gwSWpwMGNuVmxmU3g3SW1acFpXeGtJam9pWTI5dWRHbHVkV2wwZVM1aFkzUnBkbVZmWkdGNWMxODVNR1FpTENKdmNDSTZJbWQwWlNJc0luUm9jbVZ6YUc5c1pDSTZNVEFzSW5KbGMzVnNkQ0k2ZEhKMVpYMHNleUptYVdWc1pDSTZJbmR2Y21zdWQybDBibVZ6YzJWa1h6a3daQ0lzSW05d0lqb2laM1JsSWl3aWRHaHlaWE5vYjJ4a0lqb3lOU3dpY21WemRXeDBJanAwY25WbGZTeDdJbVpwWld4a0lqb2lZMjl1YzNWdGNIUnBiMjR1YVc1a1pYQmxibVJsYm5SZmNHRnlkR2xsY3lJc0ltOXdJam9pWjNSbElpd2lkR2h5WlhOb2IyeGtJam96TENKeVpYTjFiSFFpT25SeWRXVjlMSHNpWm1sbGJHUWlPaUpoWTJOdmRXNTBZV0pwYkdsMGVTNW9kVzFoYmw5aVpXNWxabWxqYVdGeWVTSXNJbTl3SWpvaVpYRWlMQ0owYUhKbGMyaHZiR1FpT2pFc0luSmxjM1ZzZENJNmRISjFaWDBzZXlKbWFXVnNaQ0k2SW5OMFlXNWthVzVuTG1Ga2RtVnljMlZmWlhabGJuUnpYemt3WkNJc0ltOXdJam9pYVc0aUxDSnpaWFFpT2xzd1hTd2ljbVZ6ZFd4MElqcDBjblZsZlN4N0ltWnBaV3hrSWpvaWMzUmhibVJwYm1jdWIzQmxibDlpYjI1a1gyTnNZV2x0YzE5aFoyRnBibk4wSWl3aWIzQWlPaUpsY1NJc0luUm9jbVZ6YUc5c1pDSTZNQ3dpY21WemRXeDBJanAwY25WbGZTeDdJbVpwWld4a0lqb2ljM1JoYm1ScGJtY3VhVzUyWVd4cFpHRjBhVzl1WDJGamRHbDJaU0lzSW05d0lqb2laWEVpTENKMGFISmxjMmh2YkdRaU9qQXNJbkpsYzNWc2RDSTZkSEoxWlgxZExDSnlaV1JoWTNSbFpDSTZXMTE5TENKamFHRnNYMlY0Y0NJNk1UYzVNVFU1TVRNd01Dd2ljbVZ4ZFdWemRHVnlJanA3SW5SNWNHVWlPaUprYjIxaGFXNGlMQ0pwWkNJNkltZGhkR1V1WlhoaGJYQnNaUzVqYjIwaWZTd2laR1YyYVdObElqcDdJbUp2ZFc1a0lqcDBjblZsTENKelkyaGxiV1VpT2lKMGNHMHlYM0YxYjNSbElpd2libTl1WDJWNGNHOXlkR0ZpYVd4cGRIa2lPaUpoZEhSbGMzUmxaQ0lzSW1SbGRtbGpaVjl5WldZaU9pSnNVMEZUUzBSa2RVOXZkREkzTlhvNFdXMWFhMDFLY2xKeWQzVjFRbEp4VjFWd2MxSnZjRTFIVUhjNElpd2lZMjl1ZEdsdWRXbDBlVjlrWVhseklqb3pOeklzSW5kcGRHNWxjM05sWkY5emFHRnlaVjlpY0hNaU9qYzBNREFzSW1KdmRXNWtYM1pwWVNJNkluSmxaMmx6ZEhKaGRHbHZiaUo5TENKelpYTnphVzl1WDJOdmJuUmxiblFpT2lKamJHVmhiaUlzSW5OMFlXNWthVzVuWDJoaGJtUnNaU0k2SW1RMlNtOVJUbkJWYjJ0VldWUnJURUpPT1daT1EyWjVVSFZHTW01RmR6SnVYMVo0T1d4aU1GaHRORWtpZlEuRHowM2RtQmVBUlpBM2pxUHlfVDJuUmR6RHhQV2lKcDlocEhMdzBqcG1RNGJCRDNhU2ZmbmZmMWpINU1OXzR3VEVpb3BxWFlQVnY4ckVuQzc2NkhaQWcifQ",
     "verification": {
       "jwks": [
         {
@@ -762,6 +847,15 @@ an untrusted receipt does not establish its identity.
       ],
       "local": {
         "challengeExpiresAt": 1791591300,
+        "device": {
+          "bound": true,
+          "bound_via": "registration",
+          "continuity_days": 372,
+          "device_ref": "lSASKDduOot275z8YmZkMJrRrwuuBRqWUpsRopMGPw8",
+          "non_exportability": "attested",
+          "scheme": "tpm2_quote",
+          "witnessed_share_bps": 7400
+        },
         "disclosed": {
           "accountability.supervised_turns": 15312,
           "actor.is_agent": 1,
@@ -781,6 +875,10 @@ an untrusted receipt does not establish its identity.
           "continuity.streak_days": 41,
           "coupling.distinct_owners": 230,
           "coupling.independent_owners": 212,
+          "device.bound": 1,
+          "device.continuity_days": 372,
+          "device.non_exportability": 2,
+          "device.witnessed_share_bps": 7400,
           "money.escrows_completed_as_provider": 44,
           "money.independent_payers": 118,
           "money.independent_payers_90d": 19,
@@ -790,6 +888,7 @@ an untrusted receipt does not establish its identity.
           "money.witnessed_financial_90d": 184,
           "money.witnessed_inbound": 640,
           "money.witnessed_inbound_90d": 71,
+          "session.content": 2,
           "share.issuer_90d.594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2": 10000,
           "share.measurement_90d.sha256:9f2c1a7e0d4b6c8e3a5f7d9b1c3e5a7f2d4b6c8e0a1f3d5b7c9e1a3f5d7b9c1e": 10000,
           "share.region_90d.us-central1": 10000,
@@ -798,8 +897,10 @@ an untrusted receipt does not establish its identity.
           "standing.adverse_events_30d": 0,
           "standing.adverse_events_365d": 1,
           "standing.adverse_events_90d": 0,
+          "standing.adverse_gate_outcomes": 0,
           "standing.bond_active": 1,
           "standing.bond_expired": 1,
+          "standing.contested_gate_outcomes": 0,
           "standing.invalidation_active": 0,
           "standing.open_bond_claims_against": 0,
           "work.compute.forge_witnessed": 1284,
@@ -812,17 +913,26 @@ an untrusted receipt does not establish its identity.
         "payload": {
           "aud": "gate.example.com",
           "burn_id": "026273fa9f355f9dce134386b747f6752cc8e07292f47487fe652a02d0302b56",
-          "chal": "eb1aa4e5900d7a832fe3362154ab9884f6d6950c7da3f9496b48371c6e8afa43",
+          "chal": "a43861664249b47c96552efe49deb1a625a86ba083cff1b5c3af207e7fa5c822",
           "chal_exp": 1791591300,
+          "device": {
+            "bound": true,
+            "bound_via": "registration",
+            "continuity_days": 372,
+            "device_ref": "lSASKDduOot275z8YmZkMJrRrwuuBRqWUpsRopMGPw8",
+            "non_exportability": "attested",
+            "scheme": "tpm2_quote",
+            "witnessed_share_bps": 7400
+          },
           "exp": 1791590700,
           "iat": 1791590400,
           "iss": "https://provian.ai",
-          "jti": "pres_1b28dd7035b8bc4a",
+          "jti": "pres_2f700eb203e37e57",
           "presenter_address": "0x9493c31d5abf66ac25912ab08edcee6e004e1783",
           "presenter_pop": {
             "pubkey": "bac8d887ca7114140565e4ea0b1330067541615361b324d89fcff9d571dc0e4e1db048f6684dfede12ab06146547b66d6662ca5f7799f384eb8e6339db015f37",
             "scheme": "ecdsa_sha256_secp256k1",
-            "signature": "3045022100d3de3019b4267803bdbee815cc4c6cb8cc15e61765eaea169513d7b5dc2a977402202ad86d472ade8c1aad1eadccb47a739d00bb3e2f37eaaece2e6e5d28348da6cf"
+            "signature": "3045022063f256ece9906e0f871b6473bcf4ae2f58885e0511a5ab60d32fdbd06caa9ea6022100c47097033b878d28f1801b304ce5c599453ff23a5fb0d66f2134074275139a71"
           },
           "reputation": {
             "facts": {
@@ -844,6 +954,10 @@ an untrusted receipt does not establish its identity.
               "continuity.streak_days": 41,
               "coupling.distinct_owners": 230,
               "coupling.independent_owners": 212,
+              "device.bound": 1,
+              "device.continuity_days": 372,
+              "device.non_exportability": 2,
+              "device.witnessed_share_bps": 7400,
               "money.escrows_completed_as_provider": 44,
               "money.independent_payers": 118,
               "money.independent_payers_90d": 19,
@@ -853,6 +967,7 @@ an untrusted receipt does not establish its identity.
               "money.witnessed_financial_90d": 184,
               "money.witnessed_inbound": 640,
               "money.witnessed_inbound_90d": 71,
+              "session.content": 2,
               "share.issuer_90d.594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2": 10000,
               "share.measurement_90d.sha256:9f2c1a7e0d4b6c8e3a5f7d9b1c3e5a7f2d4b6c8e0a1f3d5b7c9e1a3f5d7b9c1e": 10000,
               "share.region_90d.us-central1": 10000,
@@ -861,8 +976,10 @@ an untrusted receipt does not establish its identity.
               "standing.adverse_events_30d": 0,
               "standing.adverse_events_365d": 1,
               "standing.adverse_events_90d": 0,
+              "standing.adverse_gate_outcomes": 0,
               "standing.bond_active": 1,
               "standing.bond_expired": 1,
+              "standing.contested_gate_outcomes": 0,
               "standing.invalidation_active": 0,
               "standing.open_bond_claims_against": 0,
               "work.compute.forge_witnessed": 1284,
@@ -929,6 +1046,8 @@ an untrusted receipt does not establish its identity.
             "id": "gate.example.com",
             "type": "domain"
           },
+          "session_content": "clean",
+          "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
           "sub": "wallet_aw_illustrative_established",
           "tier": "reputation",
           "v": 2
@@ -987,20 +1106,25 @@ an untrusted receipt does not establish its identity.
         ],
         "presentationId": "026273fa9f355f9dce134386b747f6752cc8e07292f47487fe652a02d0302b56",
         "presenterAddress": "0x9493c31d5abf66ac25912ab08edcee6e004e1783",
+        "requestKeyThumbprint": null,
         "requester": {
           "id": "gate.example.com",
           "type": "domain"
         },
+        "sessionContent": "clean",
         "standing": {
           "standing.adverse_events": 1,
           "standing.adverse_events_30d": 0,
           "standing.adverse_events_365d": 1,
           "standing.adverse_events_90d": 0,
+          "standing.adverse_gate_outcomes": 0,
           "standing.bond_active": 1,
           "standing.bond_expired": 1,
+          "standing.contested_gate_outcomes": 0,
           "standing.invalidation_active": 0,
           "standing.open_bond_claims_against": 0
         },
+        "standingHandle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
         "sub": "wallet_aw_illustrative_established",
         "tier": "reputation",
         "valid": true
@@ -1008,8 +1132,8 @@ an untrusted receipt does not establish its identity.
     },
     "verified_at_seconds": 1791590400
   },
-  "sha256": "1bd13e6abd658553a3983245b02bff10ca367f26f35247c8775764350d8e8d53",
-  "signature": "KJI42iXmieqkM_3ranhasc85serRMJrzgYQqDVv9y_DeFPa7DZF3tnErqsix6inVu4AYdhM5ibFHpFNAZKQMCA"
+  "sha256": "356c21bbcf76ef409cc1f7ef9769e69d89652b6f8e2c155675513e25c483ebec",
+  "signature": "2OiWusXy8rVsXqVaYOXOcRIgB0qyONxiHmfy65Z3TRigXlLWJJswwWdmaKIBo7QPeAyXaLKwuY_J0hiadFuSBg"
 }
 ```
 
@@ -1081,7 +1205,7 @@ it. A report line's `source` says where it came from: `answer` (a predicate the 
 
 | Policy | Guards | Asks (frozen grammar over the presentation vocabulary) | Illustrative: who clears it |
 |---|---|---|---|
-| [`counterparty-onboarding`](src/examples/counterparty-onboarding.ts) | Letting an agent this system has never met act for the first time | `continuity.active_days gte 30` · `continuity.active_days_90d gte 10` · `work.witnessed_90d gte 25` · `consumption.independent_parties gte 3` · `accountability.human_beneficiary eq 1` · `standing.adverse_events_90d in {0}` · `standing.open_bond_claims_against eq 0` · `standing.invalidation_active eq 0` | **Established agent.** The fresh key is blocked on five counts. |
+| [`counterparty-onboarding`](src/examples/counterparty-onboarding.ts) | Letting an agent this system has never met act for the first time | `continuity.active_days gte 30` · `continuity.active_days_90d gte 10` · `work.witnessed_90d gte 25` · `consumption.independent_parties gte 3` · `accountability.human_beneficiary eq 1` · `standing.adverse_events_90d in {0}` · `standing.open_bond_claims_against eq 0` · `standing.invalidation_active eq 0` | **Established agent.** The fresh key is blocked on five counts, and with no bound device its session content is unknown. |
 | [`payment-rail`](src/examples/payment-rail.ts) | Enabling instant settlement for a payee | `money.independent_payers_90d gte 3` (distinct parties that paid it, past the relay's same-owner fence — an operator moving money between its own wallets reads 0 however much moved) · `money.witnessed_inbound_90d gte 5` · `continuity.active_days_90d gte 10` · `money.promises_defaulted eq 0` · `standing.adverse_events_90d in {0}` · `standing.open_bond_claims_against eq 0` · `standing.invalidation_active eq 0` | **Established agent.** 19 independent payers in the window; its adverse event is older than 90 days. A self-dealing operator is blocked on the first question (a RED control in the tests). |
 | [`repository-merge`](src/examples/repository-merge.ts) | Merging an agent-authored pull request | `work.compute.forge_witnessed gte 10` (commits the forge itself witnessed) · `work.witnessed_90d gte 25` · `continuity.active_days_90d gte 10` · `coupling.independent_owners gte 1` · `accountability.human_beneficiary eq 1` · `standing.adverse_events in {0}` · `standing.invalidation_active eq 0` | **Neither.** This gate admits no adverse event at any time; the established agent answers every other question yes and is held by its expired bond alone. |
 | [`mission-critical-action`](src/examples/mission-critical-action.ts) | An action that cannot be taken back | `work.witnessed_90d gte 1` · `share.issuer_90d.<root> gte 10000` · `share.measurement_90d.<digest> gte 10000` · `share.region_90d.<region> gte 10000` — every act in the window ran on attested hardware chaining to the named issuer root, under the named launch measurement, in the allowed region, as the relay derived from each act's verified report (`MISSION_ISSUER_ROOT` / `MISSION_LAUNCH_MEASUREMENT` / `MISSION_REGION`); never the witness class · `standing.adverse_events in {0}` · `standing.invalidation_active eq 0` | **Neither**, for the same reason: all of the established agent's recent work ran on its Confidential VM under the measured Provian observer (it carries the facts, and the top class at 100%), and its one adverse event still bars it. A top-class presenter with no attestation facts is blocked (RED control). |
@@ -1110,9 +1234,9 @@ Each runs on both fixture presenters, is replayed, and records the cases that sh
 |---|---|---|
 | [`device-bound-access`](src/examples/device-bound-access.ts) | The challenge requires a device-bound presentation; asks `device.bound eq 1` · `device.non_exportability eq 2` (attested) · `device.continuity_days gte 30` | The established agent on its TPM-quoted Confidential VM is admitted; the same agent from its Mac, whose Secure Enclave key is only **asserted** non-exportable, is refused, and the report says which. The fresh key has no bound device. |
 | [`request-bound-session`](src/examples/request-bound-session.ts) | A presentation inside an RFC 9421 signed request, bound to the request key; then a window | The first request opens the window, a later request is admitted on its signature alone, the same signed request again is refused (nonce), a copied presentation id and standing handle under another key get a fresh challenge, and a presentation that committed no key is refused (`request_key_unbound`). |
-| [`gate-written-approval`](src/examples/gate-written-approval.ts) | The gate writes the exact payment (amount, currency, recipient, invoice); two people approve it | Both approvals admit and `executeIfApproved` pays once; one approver is not enough; an action the agent altered fails the gate's signature; a genuine receipt never executes a different action. |
-| [`standing-feed-revocation`](src/examples/standing-feed-revocation.ts) | The standing feed ends windows | A key rotation and a device revocation each end the window and refuse a later presentation under the old key or from the revoked device; an adverse event makes the next request present afresh; a stale feed suspends windows while a fresh presentation is still decided. |
-| [`session-content-step-up`](src/examples/session-content-step-up.ts) | The reference session-content rule | A clean session passes; a tainted or unknown one steps up to a gate-written approval, and is admitted with a person's approval of the change. |
+| [`gate-written-approval`](src/examples/gate-written-approval.ts) | The gate writes the exact payment (amount, currency, recipient, invoice); two people approve it | Both approvals admit, and `executeIfApproved` runs the example's payment callback once (the integration supplies that callback; the gate itself pays nothing); one approver is not enough; an action the agent altered fails the gate's signature; a genuine receipt never executes a different action. |
+| [`standing-feed-revocation`](src/examples/standing-feed-revocation.ts) | The standing feed ends windows | Once the gate has polled the event, a key rotation and a device revocation each end the window and refuse a later presentation under the old key or from the revoked device; an adverse event makes the next request present afresh; a stale feed suspends windows while a fresh presentation is still decided. |
+| [`session-content-step-up`](src/examples/session-content-step-up.ts) | The session-content rule every policy applies by default | A clean session passes; a tainted or unknown one steps up to a gate-written approval, and is admitted with a person's approval of the change. This example adds only the narrower scope. |
 | [`gate-outcome`](src/examples/gate-outcome.ts) | The gate as a witness | After the admitted job the gate signs and posts a favorable and an adverse outcome (a local stub stands in for the relay); a duplicate and an outcome for a presentation it never admitted are refused. |
 | [`graduated-enforcement`](src/examples/graduated-enforcement.ts) | One action class moved monitor → step_up → enforce | Monitor admits the fresh key with `would_have: block` and the earn-record `Link`; step-up asks for a device-bound presentation and an approval; enforce blocks. All three modes are sealed in the admission log. |
 
@@ -1143,7 +1267,8 @@ not records of real actors.**
 |---|---|---|
 | `GATE_DOMAIN` | required | The lowercase hostname this gate serves HTTPS on; the audience of every challenge |
 | `PORT` | `8080` | |
-| `GATE_DATA_DIR` | `./data` | Operator storage: key, independent one-shot seen-store (`presentations-seen.json`), and admission receipts |
+| `GATE_DATA_DIR` | `./data` | Operator storage: key, admission receipts, and — unless `GATE_STATE_URL` is set — the gate's state (`state/`: issued challenges and their answers), the one-shot seen-store (`presentations-seen.json`) and the request-signature nonces (`request-nonces.json`), safe for several processes on one host or a shared POSIX volume |
+| `GATE_STATE_URL` | unset | `gs://<bucket>/<prefix>`: keep issued challenges, their answers, accepted presentation ids and request nonces in Cloud Storage, shared by every instance (written with `ifGenerationMatch` preconditions, so the first writer wins; the instance's service account token comes from the metadata server). Grant the gate's service account `roles/storage.objectUser` on the bucket and nobody else write access (whoever can write it can record answers); a lifecycle rule (for example, delete after 2 days) clears old records |
 | `GATE_ADMISSION_LOG` | `true` | Service and walkthrough: keep admission receipts; `false` turns only logging off |
 | `GATE_KEY_JSON` | unset | The key document as one JSON string (from a secret manager), so every container instance shares one identity; overrides the key file |
 | `PROVIAN_RELAY_URL` | `https://api.provian.ai` | Provian's keys (`/v1/present/jwks`) and the stateless verify (`/v1/present/verify`) |
@@ -1151,9 +1276,9 @@ not records of real actors.**
 | `MISSION_ISSUER_ROOT`, `MISSION_LAUNCH_MEASUREMENT`, `MISSION_REGION` | the illustrative fleet | The attestation facts the mission-critical example requires of every act (all three together): a pinned root's sha256 fingerprint, a `sha256:`/`sha384:` launch measurement, a coarse region |
 | `SENSITIVE_CREDENTIAL_DIGEST`, `SENSITIVE_CREDENTIAL_ISSUER` | the illustrative credential | The credential the sensitive-site example names on its challenge (both together): an output digest and the root its witness must chain to |
 | `BASE_RPC_URL` | the SDK default | The Base RPC a PE-fact presentation's anchor proofs are checked against |
-| `GATE_MODES` | every class enforces | `<action class>=monitor\|step_up\|enforce`, comma-separated; each configured mode is sealed into the admission log at start |
+| `GATE_MODES` | every class enforces | `<action class>=monitor\|step_up\|enforce`, comma-separated; each configured mode is sealed into the admission log at start (when the log is on) |
 | `GATE_REQUIRE_DEVICE_BINDING` | none | Policy slugs (or `all`) whose challenges require a device-bound presentation |
-| `GATE_SESSION_CONTENT_STEP_UP` | none | Policy slugs (or `all`) where a tainted or unknown session steps up to a gate-written approval |
+| `GATE_SESSION_CONTENT_OPT_OUT` | none | Policy slugs (or `all`) exempt from the session-content step-up. Every other policy steps a tainted or unknown session up to a gate-written approval |
 | `GATE_FEED_URL` | unset | The standing feed's base URL (https). Provian publishes it at `https://storage.googleapis.com/provian-ai-standing-feed`. Unset: no bound-session windows; every request presents afresh |
 | `GATE_FEED_MAX_STALENESS_SECONDS` | `900` | A feed head older than this suspends every window |
 | `GATE_FEED_POLL_SECONDS` | `60` | How often the feed is polled |
@@ -1163,10 +1288,28 @@ not records of real actors.**
 
 ## Running it in a container
 
+The lockfile is tracked, so the image builds from a clean clone with `npm ci`:
+
 ```bash
+git clone https://github.com/LongevityManiac/provian-reference-gate && cd provian-reference-gate
 docker build -t reference-gate .
 docker run -p 8080:8080 -e GATE_DOMAIN=gate.example.com -v gate-data:/app/data reference-gate
 ```
+
+### Several instances (Cloud Run)
+
+Every instance must share one identity and one state:
+
+| Variable | Value |
+|---|---|
+| `GATE_DOMAIN` | your gate's hostname |
+| `GATE_KEY_JSON` | the gate key document, from your secret manager (every instance signs as the same domain) |
+| `GATE_STATE_URL` | `gs://<bucket>/<prefix>`: challenges, answers, accepted presentations and request nonces |
+| `GATE_FEED_URL` | the standing feed, if you want bound-session windows |
+
+`GATE_DATA_DIR` still holds the admission log: mount a durable volume there, or set
+`GATE_ADMISSION_LOG=false` if you keep no receipts. Bound-session windows stay in the instance that
+opened them; turn on session affinity to keep a client on one instance.
 
 ## Tests
 
@@ -1201,6 +1344,16 @@ wrong key or type, with a denied decision, a forged approver signature, or too f
 approvers; a feed with a bad signature, a broken entry or segment chain, a mismatched head, a
 rollback, or a stale head; a rotated handle, a revoked device and an adverse event each ending a
 window; an edited outcome record; and an edited mode-change receipt.
+
+The state, return and monitor suites add theirs: the SDK's signed-fetch example against the real
+service with the return address on (one presentation, decided once) beside the same token under
+another request key, a token the gate never decided, and a block that stays a block; a restart and
+a second instance over one store beside the in-memory store that loses both; a stranger's token that
+names a live challenge and records nothing, and a relay outage that is not recorded; an unreadable
+store, or one that cannot record an answer, answering 503; a decision made under another mode, and an
+allow a single-use approval admitted, never reused; an expired presentation recorded beside a
+seen-store outage that is not; tainted and unknown sessions stepping up under every stock policy
+beside an opted-out policy; and an edited or self-contradicting monitor record.
 
 ## Further reading
 

@@ -38,13 +38,14 @@ async function gateWith(issuer = makeIssuer(), extra: Partial<Parameters<typeof 
   return Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW, rpcUrl: ANCHOR.url, fetchFn: fetch, ...extra });
 }
 
-function tokenFor(gate: Gate, policy: GatePolicy, issuer: ReturnType<typeof makeIssuer>, facts: Record<string, number>, over: Partial<Parameters<typeof forgeReputationToken>[0]> = {}) {
+async function tokenFor(gate: Gate, policy: GatePolicy, issuer: ReturnType<typeof makeIssuer>, facts: Record<string, number>, over: Partial<Parameters<typeof forgeReputationToken>[0]> = {}) {
   const presenter = makePresenter();
-  const challenge = gate.issueChallenge(policy);
+  const challenge = await gate.issueChallenge(policy);
   const token = forgeReputationToken({
     issuer, presenter, nowSeconds: NOW, facts, held: [establishedCredential()],
     challenge: { audience: challenge.audience, challenge: challenge.challenge, expiresAt: challenge.expiresAt as number, predicates: challenge.predicates ?? [], disclosures: challenge.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } },
-    ...over,
+    // The presenter's observer saw a clean session (anything else steps up by default).
+    ...over, extraPayload: { session_content: 'clean', ...(over.extraPayload ?? {}) },
   });
   return { presenter, challenge, token };
 }
@@ -60,7 +61,7 @@ test('STEP 0 — the well-known document publishes the gate key', async () => {
 
 test('STEP 1 — a challenge is signed by the gate, bound to its domain, and asks the policy’s predicates', async () => {
   const gate = await gateWith();
-  const c = gate.issueChallenge(paymentRail, { presenter: '0x' + 'AB'.repeat(20) });
+  const c = await gate.issueChallenge(paymentRail, { presenter: '0x' + 'AB'.repeat(20) });
   assert.equal(c.v, 1);
   assert.equal(c.audience, DOMAIN);
   assert.equal(c.requester?.type, 'domain');
@@ -76,7 +77,7 @@ for (const policy of [counterpartyOnboarding, paymentRail, repositoryMerge, miss
   test(`ALLOW — ${policy.slug}: every predicate true, standing clean`, async () => {
     const issuer = makeIssuer();
     const gate = await gateWith(issuer);
-    const { token, presenter } = tokenFor(gate, policy, issuer, GOOD_FACTS);
+    const { token, presenter } = await tokenFor(gate, policy, issuer, GOOD_FACTS);
     const d = await gate.decide(policy, token);
     assert.equal(d.decision, 'allow', JSON.stringify(d.reasons));
     assert.equal(d.presentation?.presenter.address, presenter.address);
@@ -95,7 +96,7 @@ for (const policy of [counterpartyOnboarding, paymentRail, repositoryMerge, miss
 test('RED — one predicate false blocks, and the decision names it', async () => {
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
-  const { token } = tokenFor(gate, paymentRail, issuer, { ...GOOD_FACTS, 'money.independent_payers_90d': 2 });
+  const { token } = await tokenFor(gate, paymentRail, issuer, { ...GOOD_FACTS, 'money.independent_payers_90d': 2 });
   const d = await gate.decide(paymentRail, token);
   assert.equal(d.decision, 'block');
   assert.ok(d.reasons.some((r) => r === 'false: money.independent_payers_90d gte 3'), JSON.stringify(d.reasons));
@@ -107,7 +108,7 @@ test('RED — adverse standing blocks and is shown in the decision', async () =>
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
   const facts = { ...GOOD_FACTS, 'standing.adverse_events': 1, 'standing.adverse_events_365d': 1, 'standing.reputation_slashed': 1 };
-  const { token } = tokenFor(gate, repositoryMerge, issuer, facts);
+  const { token } = await tokenFor(gate, repositoryMerge, issuer, facts);
   const d = await gate.decide(repositoryMerge, token);
   assert.equal(d.decision, 'block');
   assert.ok(d.reasons.includes('false: standing.adverse_events in {0}'));
@@ -119,7 +120,7 @@ test('RED — adverse standing blocks and is shown in the decision', async () =>
 test('RED — the same presentation a second time is replayed (one-shot acceptance)', async () => {
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
-  const { token, challenge } = tokenFor(gate, paymentRail, issuer, GOOD_FACTS);
+  const { token, challenge } = await tokenFor(gate, paymentRail, issuer, GOOD_FACTS);
   const first = await gate.decide(paymentRail, token);
   assert.equal(first.decision, 'allow');
   // Service mode: the challenge was answered (it is kept until its deadline only so the requester's
@@ -128,8 +129,8 @@ test('RED — the same presentation a second time is replayed (one-shot acceptan
   assert.equal(second.decision, 'block');
   assert.ok(second.reasons.includes('local verify: replayed') || second.reasons.includes('challenge: already answered'), JSON.stringify(second.reasons));
   // The page reads the FIRST decision; the same token sent again is recognized, the replay admitted nothing.
-  assert.deepEqual(gate.challengeStatus(paymentRail, challenge.challenge), { state: 'decided', decision: 'allow', reasons: first.reasons, scope: first.scope ?? null });
-  assert.equal(gate.priorAnswer(paymentRail, token)?.decision, 'allow');
+  assert.deepEqual(await gate.challengeStatus(paymentRail, challenge.challenge), { state: 'decided', decision: 'allow', reasons: first.reasons, scope: first.scope ?? null });
+  assert.equal((await gate.priorAnswer(paymentRail, token))?.decision, 'allow');
   // CLI mode: the envelope is handed back explicitly and verifies — the presentation id is still refused.
   const third = await gate.decide(paymentRail, token, { challenge });
   assert.equal(third.decision, 'block');
@@ -140,7 +141,7 @@ test('RED — the same presentation a second time is replayed (one-shot acceptan
 test('RED — Standing withheld is refused even though every predicate is true', async () => {
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
-  const { token } = tokenFor(gate, paymentRail, issuer, GOOD_FACTS, { withhold: ['standing.bond_active'] });
+  const { token } = await tokenFor(gate, paymentRail, issuer, GOOD_FACTS, { withhold: ['standing.bond_active'] });
   const d = await gate.decide(paymentRail, token);
   assert.equal(d.decision, 'block');
   assert.ok(d.reasons.includes('local verify: standing_withheld'));
@@ -149,7 +150,7 @@ test('RED — Standing withheld is refused even though every predicate is true',
 test('RED — a PE-fact token presented to a predicate gate is refused before any crypto', async () => {
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
-  const challenge = gate.issueChallenge(paymentRail);
+  const challenge = await gate.issueChallenge(paymentRail);
   const token = Buffer.from(JSON.stringify({ tier: 'pe_fact', payload: { tier: 'pe_fact', chal: challenge.challenge, pe_facts: [] }, proofs: [] }), 'utf8').toString('base64url');
   const d = await gate.decide(paymentRail, token);
   assert.equal(d.decision, 'block');
@@ -160,7 +161,7 @@ test('RED — a challenge signed by another gate (or unsigned) is not ours', asy
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
   const other = await Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW });
-  const foreign = other.issueChallenge(paymentRail);
+  const foreign = await other.issueChallenge(paymentRail);
   const presenter = makePresenter();
   const token = forgeReputationToken({ issuer, presenter, nowSeconds: NOW, facts: GOOD_FACTS,
     challenge: { audience: foreign.audience, challenge: foreign.challenge, expiresAt: foreign.expiresAt as number, predicates: foreign.predicates ?? [], requester: { type: 'domain', id: DOMAIN } } });
@@ -176,7 +177,7 @@ test('RED — a challenge signed by another gate (or unsigned) is not ours', asy
 test('RED — a token for another policy’s challenge answers the wrong questions', async () => {
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
-  const { token } = tokenFor(gate, repositoryMerge, issuer, GOOD_FACTS);
+  const { token } = await tokenFor(gate, repositoryMerge, issuer, GOOD_FACTS);
   const d = await gate.decide(paymentRail, token);
   assert.equal(d.decision, 'block');
   assert.ok(d.reasons[0]?.includes('issued for policy "repository-merge"'), JSON.stringify(d.reasons));
@@ -186,19 +187,19 @@ test('RED — an audience the gate did not issue, an expired challenge, a wrong 
   const issuer = makeIssuer();
   const key = generateGateKey('k1');
   const gate = await Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW });
-  const { token } = tokenFor(gate, paymentRail, issuer, GOOD_FACTS, { audOverride: 'other.example.com' });
+  const { token } = await tokenFor(gate, paymentRail, issuer, GOOD_FACTS, { audOverride: 'other.example.com' });
   const d = await gate.decide(paymentRail, token);
   assert.equal(d.decision, 'block');
   assert.ok(d.reasons.includes('local verify: audience_mismatch'), JSON.stringify(d.reasons));
 
   // The same gate (same key), a little later: its own challenge has lapsed.
   const late = await Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW + 2000 });
-  const { token: t2, challenge } = tokenFor(gate, paymentRail, issuer, GOOD_FACTS);
+  const { token: t2, challenge } = await tokenFor(gate, paymentRail, issuer, GOOD_FACTS);
   const d2 = await late.decide(paymentRail, t2, { challenge });
   assert.equal(d2.decision, 'block');
   assert.ok(d2.reasons[0]?.includes('expired'), JSON.stringify(d2.reasons));
 
-  const addressed = gate.issueChallenge(paymentRail, { presenter: '0x' + '11'.repeat(20) });
+  const addressed = await gate.issueChallenge(paymentRail, { presenter: '0x' + '11'.repeat(20) });
   const presenter = makePresenter();
   const t3 = forgeReputationToken({ issuer, presenter, nowSeconds: NOW, facts: GOOD_FACTS,
     challenge: { audience: addressed.audience, challenge: addressed.challenge, expiresAt: addressed.expiresAt as number, predicates: addressed.predicates ?? [], requester: { type: 'domain', id: DOMAIN } } });
@@ -212,7 +213,7 @@ test('RED — not a presentation, or a token signed by a key the relay did not p
   const gate = await gateWith(issuer);
   assert.equal((await gate.decide(paymentRail, 'not-a-token')).decision, 'block');
   const rogue = makeIssuer('rogue');
-  const { token } = tokenFor(gate, paymentRail, rogue, GOOD_FACTS);
+  const { token } = await tokenFor(gate, paymentRail, rogue, GOOD_FACTS);
   const d = await gate.decide(paymentRail, token);
   assert.equal(d.decision, 'block');
   assert.ok(d.reasons.includes('local verify: reputation_jws_unknown_kid'), JSON.stringify(d.reasons));
@@ -222,7 +223,7 @@ test('STEP 3a — the relay verify is called with the token and the envelope, an
   const issuer = makeIssuer();
   const seen: { body: Record<string, unknown> | null } = { body: null };
   const agreeing = await gateWith(issuer, { relayVerify: true, fetchFn: fakeRelayFetch((body) => { seen.body = body; return { json: relayShapedAnswer(String(body.token)) }; }) });
-  const { token, challenge } = tokenFor(agreeing, paymentRail, issuer, GOOD_FACTS);
+  const { token, challenge } = await tokenFor(agreeing, paymentRail, issuer, GOOD_FACTS);
   const d = await agreeing.decide(paymentRail, token);
   assert.equal(d.decision, 'allow', JSON.stringify(d.reasons));
   assert.equal(d.verification?.relay, 'valid');
@@ -230,7 +231,7 @@ test('STEP 3a — the relay verify is called with the token and the envelope, an
   assert.deepEqual(seen.body?.challenge_envelope, challenge);
 
   const refusing = await gateWith(issuer, { relayVerify: true, fetchFn: fakeRelayFetch(() => ({ json: { valid: false, reason: 'bad_presenter_pop' } })) });
-  const r = tokenFor(refusing, paymentRail, issuer, GOOD_FACTS);
+  const r = await tokenFor(refusing, paymentRail, issuer, GOOD_FACTS);
   const d2 = await refusing.decide(paymentRail, r.token);
   assert.equal(d2.decision, 'block');
   assert.ok(d2.reasons.includes('relay verify: bad_presenter_pop'));
@@ -238,13 +239,13 @@ test('STEP 3a — the relay verify is called with the token and the envelope, an
   assert.equal(d2.verification?.local, 'not_run');
 
   const lying = await gateWith(issuer, { relayVerify: true, fetchFn: fakeRelayFetch((body) => ({ json: { ...relayShapedAnswer(String(body.token)), presenter_address: '0x' + '22'.repeat(20) } })) });
-  const l = tokenFor(lying, paymentRail, issuer, GOOD_FACTS);
+  const l = await tokenFor(lying, paymentRail, issuer, GOOD_FACTS);
   const d3 = await lying.decide(paymentRail, l.token);
   assert.equal(d3.decision, 'block');
   assert.ok(d3.reasons[0]?.includes('disagree: presenter'), JSON.stringify(d3.reasons));
 
   const down = await gateWith(issuer, { relayVerify: true, fetchFn: (async () => { throw new Error('ECONNREFUSED'); }) as typeof fetch });
-  const x = tokenFor(down, paymentRail, issuer, GOOD_FACTS);
+  const x = await tokenFor(down, paymentRail, issuer, GOOD_FACTS);
   const d4 = await down.decide(paymentRail, x.token);
   assert.equal(d4.decision, 'block');
   assert.equal(d4.verification?.relay, 'unreachable');
@@ -256,7 +257,7 @@ test('RED — payment rail: a single operator moving money between its own walle
   // Forty inbound transfers in the window, every one from a wallet the same-owner fence resolved to
   // the payee itself: the relay counts 0 independent payers, and the rail refuses.
   const selfDealing = { ...GOOD_FACTS, 'money.witnessed_inbound_90d': 40, 'money.witnessed_inbound': 40, 'money.independent_payers_90d': 0, 'money.independent_payers': 0 };
-  const { token } = tokenFor(gate, paymentRail, issuer, selfDealing);
+  const { token } = await tokenFor(gate, paymentRail, issuer, selfDealing);
   const d = await gate.decide(paymentRail, token);
   assert.equal(d.decision, 'block', JSON.stringify(d.reasons));
   assert.deepEqual(d.reasons, ['false: money.independent_payers_90d gte 3']);
@@ -275,7 +276,7 @@ test('mission-critical: every act under the named root, measurement and region i
   const gate = await gateWith(issuer);
   const policy = missionCriticalAction();
   assert.ok(!policy.predicates.some((p) => p.field.startsWith('share.witness')), 'the gate asks the facts, not the class');
-  const ok = await gate.decide(policy, tokenFor(gate, policy, issuer, GOOD_FACTS).token);
+  const ok = await gate.decide(policy, (await tokenFor(gate, policy, issuer, GOOD_FACTS)).token);
   assert.equal(ok.decision, 'allow', JSON.stringify(ok.reasons));
   const cases: Array<[Record<string, number>, string]> = [
     [{ [`share.issuer_90d.${ILLUSTRATIVE_ATTESTATION.issuerRoot}`]: 9_999 }, `false: share.issuer_90d.${ILLUSTRATIVE_ATTESTATION.issuerRoot} gte 10000`],
@@ -284,7 +285,7 @@ test('mission-critical: every act under the named root, measurement and region i
     [{ 'work.witnessed_90d': 0 }, 'false: work.witnessed_90d gte 1'],
   ];
   for (const [patch, reason] of cases) {
-    const d = await gate.decide(policy, tokenFor(gate, policy, issuer, { ...GOOD_FACTS, ...patch }).token);
+    const d = await gate.decide(policy, (await tokenFor(gate, policy, issuer, { ...GOOD_FACTS, ...patch })).token);
     assert.equal(d.decision, 'block', reason);
     assert.deepEqual(d.reasons, [reason]);
   }
@@ -296,7 +297,7 @@ test('RED — mission-critical: a top-class presenter with NO attestation facts 
   const policy = missionCriticalAction();
   const appAttestOnly: Record<string, number> = { ...GOOD_FACTS, 'work.hardware_rooted_90d': 60, 'share.witness_90d.hardware_rooted': 10_000 };
   for (const k of Object.keys(appAttestOnly)) if (/^share\.(issuer|measurement|region)_90d\./.test(k)) delete appAttestOnly[k];
-  const d = await gate.decide(policy, tokenFor(gate, policy, issuer, appAttestOnly).token);
+  const d = await gate.decide(policy, (await tokenFor(gate, policy, issuer, appAttestOnly)).token);
   assert.equal(d.decision, 'block');
   assert.equal(d.reasons.length, 3, JSON.stringify(d.reasons));
   assert.ok(d.reasons.every((r) => /^false: share\.(issuer|measurement|region)_90d\./.test(r)), JSON.stringify(d.reasons));
@@ -306,7 +307,7 @@ test('mission-critical: another fleet’s facts are a different gate (RED: the i
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
   const other = missionCriticalAction({ issuerRoot: '641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b', launchMeasurement: 'sha384:' + 'ab'.repeat(48), region: 'eu-west-1' });
-  const d = await gate.decide(other, tokenFor(gate, other, issuer, GOOD_FACTS).token);
+  const d = await gate.decide(other, (await tokenFor(gate, other, issuer, GOOD_FACTS)).token);
   assert.equal(d.decision, 'block');
   assert.equal(d.reasons.length, 3);
   assert.throws(() => missionCriticalAction({ issuerRoot: 'nope', launchMeasurement: 'sha256:00', region: 'x' }), /issuerRoot/);
@@ -322,7 +323,7 @@ test('sensitive site: the challenge names the credential; a presenter that discl
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
   const policy = sensitiveSite();
-  const { token, challenge } = tokenFor(gate, policy, issuer, GOOD_FACTS);
+  const { token, challenge } = await tokenFor(gate, policy, issuer, GOOD_FACTS);
   assert.equal(challenge.disclosures?.length, 1, 'the signed challenge carries the named disclosure');
   assert.equal(challenge.disclosures?.[0]?.kind, 'pe');
   const d = await gate.decide(policy, token);
@@ -342,19 +343,19 @@ test('RED — sensitive site: declined is a signed no; nothing held is nothing t
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
   const policy = sensitiveSite();
-  const declined = await gate.decide(policy, tokenFor(gate, policy, issuer, GOOD_FACTS, { disclosure: 'declined' }).token);
+  const declined = await gate.decide(policy, (await tokenFor(gate, policy, issuer, GOOD_FACTS, { disclosure: 'declined' })).token);
   assert.equal(declined.decision, 'block');
   assert.equal(declined.disclosures[0]?.election, 'declined');
   assert.ok(declined.reasons[0]?.startsWith('the presenter declined to disclose the named credential'), JSON.stringify(declined.reasons));
   assert.ok(declined.report.reasons[0]?.startsWith('The presenter declined'), JSON.stringify(declined.report.reasons));
 
-  const empty = await gate.decide(policy, tokenFor(gate, policy, issuer, GOOD_FACTS, { held: [] }).token);
+  const empty = await gate.decide(policy, (await tokenFor(gate, policy, issuer, GOOD_FACTS, { held: [] })).token);
   assert.equal(empty.decision, 'block');
   assert.deepEqual(empty.reasons, ['the presenter holds no record carrying the named credential']);
   assert.ok(empty.report.sections.find((s) => s.heading === 'Witnessed history')?.lines.some((l) => l.text.startsWith('Holds no record answering the named request')));
 
   const otherIssuer = sensitiveSite({ digest: ILLUSTRATIVE_CREDENTIAL.digest, issuer: '641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b' });
-  const wrong = await gate.decide(otherIssuer, tokenFor(gate, otherIssuer, issuer, GOOD_FACTS).token);
+  const wrong = await gate.decide(otherIssuer, (await tokenFor(gate, otherIssuer, issuer, GOOD_FACTS)).token);
   assert.equal(wrong.decision, 'block');
   assert.deepEqual(wrong.reasons, ['the presenter holds no record carrying the named credential']);
 });
@@ -364,21 +365,21 @@ test('RED — sensitive site: a disclosed record tampered after signing, or whos
   const gate = await gateWith(issuer);
   const policy = sensitiveSite();
   // The record's digest rewritten after the presenter signed: the record no longer matches its proof.
-  const forged = await gate.decide(policy, tokenFor(gate, policy, issuer, GOOD_FACTS, {
+  const forged = await gate.decide(policy, (await tokenFor(gate, policy, issuer, GOOD_FACTS, {
     tamperDisclosed: (records) => records.map((r) => ({ ...r, action_type: 'human_approval' })),
-  }).token);
+  })).token);
   assert.equal(forged.decision, 'block');
   assert.ok(forged.reasons.includes('local verify: disclosure_record_invalid'), JSON.stringify(forged.reasons));
   // A witness claim the proof does not carry (the issuer root rewritten) is refused the same way
   // before the gate's own rule ever runs — the fake issuer cannot be read as the required one.
-  const reissued = await gate.decide(policy, tokenFor(gate, policy, issuer, GOOD_FACTS, {
+  const reissued = await gate.decide(policy, (await tokenFor(gate, policy, issuer, GOOD_FACTS, {
     tamperDisclosed: (records) => records.map((r) => ({ ...r, pe_hash: 'ab'.repeat(32) })),
-  }).token);
+  })).token);
   assert.equal(reissued.decision, 'block');
   assert.ok(reissued.reasons.includes('local verify: disclosure_record_invalid') || reissued.reasons.includes('local verify: bad_presenter_pop'), JSON.stringify(reissued.reasons));
   // The anchor read answers false: the record is not on Base, and nothing it says is evidence.
   const unanchoredGate = await gateWith(issuer, { rpcUrl: ANCHOR_FALSE.url });
-  const unanchored = await unanchoredGate.decide(policy, tokenFor(unanchoredGate, policy, issuer, GOOD_FACTS).token);
+  const unanchored = await unanchoredGate.decide(policy, (await tokenFor(unanchoredGate, policy, issuer, GOOD_FACTS)).token);
   assert.equal(unanchored.decision, 'block');
   assert.ok(unanchored.reasons.includes('local verify: disclosure_record_invalid'), JSON.stringify(unanchored.reasons));
 });
@@ -388,13 +389,13 @@ test('RED — sensitive site: a challenge that does not name the credential is n
   const gate = await gateWith(issuer);
   const policy = sensitiveSite();
   // A challenge this gate signed for another policy carries no disclosure request.
-  const { token: other } = tokenFor(gate, counterpartyOnboarding, issuer, GOOD_FACTS);
+  const { token: other } = await tokenFor(gate, counterpartyOnboarding, issuer, GOOD_FACTS);
   const d = await gate.decide(policy, other);
   assert.equal(d.decision, 'block');
   assert.ok(d.reasons[0]?.includes('issued for policy "counterparty-onboarding"'), JSON.stringify(d.reasons));
   // The presentation answers the right challenge but drops the disclosure answer entirely.
   const presenter = makePresenter();
-  const challenge = gate.issueChallenge(policy);
+  const challenge = await gate.issueChallenge(policy);
   const token = forgeReputationToken({ issuer, presenter, nowSeconds: NOW, facts: GOOD_FACTS, held: [establishedCredential()],
     challenge: { audience: challenge.audience, challenge: challenge.challenge, expiresAt: challenge.expiresAt as number, predicates: challenge.predicates ?? [], requester: { type: 'domain', id: DOMAIN } } });
   const silent = await gate.decide(policy, token);
@@ -405,15 +406,15 @@ test('RED — sensitive site: a challenge that does not name the credential is n
 test('the challenge names this gate\'s own decide endpoint as its return address, under the gate signature', async () => {
   const issuer = makeIssuer();
   const gate = await gateWith(issuer);
-  const c = gate.issueChallenge(paymentRail);
+  const c = await gate.issueChallenge(paymentRail);
   assert.equal(c.return, `https://${gate.domain}/gates/${paymentRail.slug}/decide`);
-  assert.deepEqual(gate.challengeStatus(paymentRail, c.challenge), { state: 'waiting', expires_at: c.expiresAt });
+  assert.deepEqual(await gate.challengeStatus(paymentRail, c.challenge), { state: 'waiting', expires_at: c.expiresAt });
   // RED: the address moved to another host no longer verifies; an unknown nonce has no status.
   const moved = { ...c, return: 'https://evil.example.com/gates/x/decide' };
   assert.equal((await verifyChallengeEnvelope(moved, { fetchRequesterKeys: async () => [gate.key.publicJwk] })).status, 'invalid');
-  assert.equal(gate.challengeStatus(paymentRail, 'f'.repeat(64)), null);
-  assert.equal(gate.challengeStatus(repositoryMerge, c.challenge), null);
+  assert.equal(await gate.challengeStatus(paymentRail, 'f'.repeat(64)), null);
+  assert.equal(await gate.challengeStatus(repositoryMerge, c.challenge), null);
   // A gate that collects tokens another way names none.
   const quiet = await gateWith(issuer, { returnAddress: false });
-  assert.equal(quiet.issueChallenge(paymentRail).return, undefined);
+  assert.equal((await quiet.issueChallenge(paymentRail)).return, undefined);
 });

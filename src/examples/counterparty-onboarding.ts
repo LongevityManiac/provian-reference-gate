@@ -34,11 +34,13 @@
  * Money is not asked here: whether a stranger has been paid is a sector question (see the
  * payment-rail example). Every report still shows what the presenter disclosed about it.
  */
+import { definePolicy } from '../policy.js';
 import type { GatePolicy, VerifiedView } from '../types.js';
 import { standingValue } from '../policy.js';
 
-export const counterpartyOnboarding: GatePolicy = {
+export const counterpartyOnboarding: GatePolicy = definePolicy({
   slug: 'counterparty-onboarding',
+  revision: 'counterparty-onboarding@1',
   name: 'Counterparty onboarding',
   action: 'Let an agent this system has never met act for the first time',
   description:
@@ -63,4 +65,4 @@ export const counterpartyOnboarding: GatePolicy = {
     if (standingValue(view.standing, 'standing.reputation_slashed') > 0) reasons.push('this presenter’s reputation has been slashed');
     return reasons;
   },
-};
+});

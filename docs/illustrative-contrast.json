@@ -7,7 +7,7 @@
   "gate_public_jwk": {
     "kty": "OKP",
     "crv": "Ed25519",
-    "x": "pMYkGgZRp5tmzJKSM5m7gr7AiWzzApDOd4L4nzSbXf0",
+    "x": "4MKHFwaed8lshvoY6j7ItJlhyVO47dlPdWxqCLG4Z5g",
     "kid": "gate-k1"
   },
   "issuer": {
@@ -52,11 +52,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "11dab4ac428006e8f4bdc76b37ec825911e889bb2b53ca0d01f6f81204f7a20a",
+            "nonce": "3370ee4d66f5b2e55041acb11c8c7111e00463bc09ed9af3aaec021964ac750e",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "jE6Ry6aFf3hxE2yrTZ-QS_E_HGPNzvzcVUZZgVS2fnrS5xxi-Fb-M-G529Gl3CN0Ro8Dk3nEzK57qJsdRK8lBQ"
+            "sig": "lYAW3iP077_ZCtsigaMQLii8GhN4p03ykg2MpcvfEz0WGJOXXmNbOdtwJdglsnXj-Agr_YCovfYy-Pzv8xQSDw"
           },
           "presentation_id": "c501da23843e134f56a85875d90c5cff48312a0e52389bb2ca19126b963bcf20",
           "burn": {
@@ -77,15 +77,18 @@
               "false: continuity.active_days_90d gte 10",
               "false: work.witnessed_90d gte 25",
               "false: consumption.independent_parties gte 3",
-              "false: accountability.human_beneficiary eq 1"
+              "false: accountability.human_beneficiary eq 1",
+              "session_content_unknown"
             ],
             "mode": "enforce",
             "would_have": "block",
             "scope": "none",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
+              "standing_handle": "QU7Qhto_CxujlK_HGkRk_J5JtIWP1dn42Ur8eyaB2Ws",
+              "device": {
+                "bound": false
+              },
               "session_content": "unknown"
             },
             "presentation": {
@@ -209,6 +212,13 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "No registered device bound this presentation.",
+                      "fields": [
+                        "device.bound"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -245,6 +255,13 @@
                       "text": "No hardware-rooted act in the last 90 days.",
                       "fields": [
                         "work.hardware_rooted_90d"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "Nothing says what the session read.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     }
@@ -350,9 +367,10 @@
                 "Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10).",
                 "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).",
                 "Fewer than 3 independent parties built on its output (asked: consumption.independent_parties gte 3).",
-                "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1)."
+                "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Fewer than 3 independent parties built on its output (asked: consumption.independent_parties gte 3). No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1)."
+              "reason": "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Fewer than 3 independent parties built on its output (asked: consumption.independent_parties gte 3). No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "replay": {
@@ -451,11 +469,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "21954bc32432920d05b78d0172c948ed396cad8c5c0d556c005a6342f5affa5c",
+            "nonce": "a43861664249b47c96552efe49deb1a625a86ba083cff1b5c3af207e7fa5c822",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "9_P5mQZGed4q1ranKLbPB06CXS2Gw4tHCkudfKODI8FbO1MHsDa4R383Grjz7OqaLLBH9czxwqzgqoV8KukZAA"
+            "sig": "S2FlavBnGO69S6Nsw-bqMtqwIpzxHEZwjJ_STEl-SGtwWO1YTTxoVqGiYWRcjv8GKF4U5oTJQh2BO06334zICA"
           },
           "presentation_id": "026273fa9f355f9dce134386b747f6752cc8e07292f47487fe652a02d0302b56",
           "burn": {
@@ -486,9 +504,17 @@
             "scope": "full",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
-              "session_content": "unknown"
+              "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
+              "device": {
+                "bound": true,
+                "scheme": "tpm2_quote",
+                "non_exportability": "attested",
+                "device_ref": "lSASKDduOot275z8YmZkMJrRrwuuBRqWUpsRopMGPw8",
+                "continuity_days": 372,
+                "witnessed_share_bps": 7400,
+                "bound_via": "registration"
+              },
+              "session_content": "clean"
             },
             "presentation": {
               "id": "026273fa9f355f9dce134386b747f6752cc8e07292f47487fe652a02d0302b56",
@@ -613,6 +639,16 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.",
+                      "fields": [
+                        "device.bound",
+                        "device.non_exportability",
+                        "device.continuity_days",
+                        "device.witnessed_share_bps"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -663,6 +699,13 @@
                       "text": "100% of its work in the last 90 days is hardware-rooted.",
                       "fields": [
                         "share.witness_90d.hardware_rooted"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "The session read only input its device witnessed.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     }
@@ -885,11 +928,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "51f292772bb295a998fb5851c7a71bdf022d1e3c2e50d8e49c96bba1f7df0ea5",
+            "nonce": "3490d4e3a1136b9897b7ff7e7e8d7c63decbe642c57b693f936acf7cd33906c2",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "tvr3w25reUlTpBsfVbXDcF5EMHm7jds5tFh3nI9V0-nH5S1ziB8nWjCFbAVYBJKKfFnjDdkPxUGIHMwODsSwCw"
+            "sig": "kcL6rz7Yx8jkZttoZggHR-DAHBjb0Ceo-RORy8Xq5y4ZFYtCQ9dCbRX4G0oG7el7oPa-XBTWUdGIKwwVbeE8AQ"
           },
           "presentation_id": "2ee16c0195881d1061e3e95ebf089a8b453fdde89a911e21c6204d1df71c2f07",
           "burn": {
@@ -908,15 +951,18 @@
             "reasons": [
               "false: money.independent_payers_90d gte 3",
               "false: money.witnessed_inbound_90d gte 5",
-              "false: continuity.active_days_90d gte 10"
+              "false: continuity.active_days_90d gte 10",
+              "session_content_unknown"
             ],
             "mode": "enforce",
             "would_have": "block",
             "scope": "none",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
+              "standing_handle": "QU7Qhto_CxujlK_HGkRk_J5JtIWP1dn42Ur8eyaB2Ws",
+              "device": {
+                "bound": false
+              },
               "session_content": "unknown"
             },
             "presentation": {
@@ -1034,6 +1080,13 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "No registered device bound this presentation.",
+                      "fields": [
+                        "device.bound"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -1070,6 +1123,13 @@
                       "text": "No hardware-rooted act in the last 90 days.",
                       "fields": [
                         "work.hardware_rooted_90d"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "Nothing says what the session read.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     }
@@ -1173,9 +1233,10 @@
               "reasons": [
                 "Fewer than 3 independent parties paid it in the last 90 days (asked: money.independent_payers_90d gte 3).",
                 "Fewer than 5 inbound payments the chain witnessed in the last 90 days (asked: money.witnessed_inbound_90d gte 5).",
-                "Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10)."
+                "Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "Fewer than 3 independent parties paid it in the last 90 days (asked: money.independent_payers_90d gte 3). Fewer than 5 inbound payments the chain witnessed in the last 90 days (asked: money.witnessed_inbound_90d gte 5). Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10)."
+              "reason": "Fewer than 3 independent parties paid it in the last 90 days (asked: money.independent_payers_90d gte 3). Fewer than 5 inbound payments the chain witnessed in the last 90 days (asked: money.witnessed_inbound_90d gte 5). Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10). Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "replay": {
@@ -1274,11 +1335,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "87d3deb63f02784531b6ff594d4864938be39d23f127639761603a6e2708f313",
+            "nonce": "763b37219c9d411197dcd681def739831e13d46508e7eb463dbf27b42273308f",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "m-uekcS0GQQ2UfyXweg5DEhPPJ_MpuFJN64myB26cpsUsri3Zc2kUeJjgSDV_OFtPZf8h74bQhBLIqO7yFMFDw"
+            "sig": "JTxh8K8NIOLV2dLe0USRtkIX97I9l3eF_38zdCt6G84HmG-A3D5tJqDfOOSj4m_lM3APBvb5YzEvPIuZiI5sBg"
           },
           "presentation_id": "d47e613b1159d8168d2e8d7c12efcac101a023712a844f4a64c66bd165821be3",
           "burn": {
@@ -1308,9 +1369,17 @@
             "scope": "full",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
-              "session_content": "unknown"
+              "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
+              "device": {
+                "bound": true,
+                "scheme": "tpm2_quote",
+                "non_exportability": "attested",
+                "device_ref": "lSASKDduOot275z8YmZkMJrRrwuuBRqWUpsRopMGPw8",
+                "continuity_days": 372,
+                "witnessed_share_bps": 7400,
+                "bound_via": "registration"
+              },
+              "session_content": "clean"
             },
             "presentation": {
               "id": "d47e613b1159d8168d2e8d7c12efcac101a023712a844f4a64c66bd165821be3",
@@ -1429,6 +1498,16 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.",
+                      "fields": [
+                        "device.bound",
+                        "device.non_exportability",
+                        "device.continuity_days",
+                        "device.witnessed_share_bps"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -1479,6 +1558,13 @@
                       "text": "100% of its work in the last 90 days is hardware-rooted.",
                       "fields": [
                         "share.witness_90d.hardware_rooted"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "The session read only input its device witnessed.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     }
@@ -1701,11 +1787,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "595c85c60a3f944f4592b843fe4b8c7382a718b4df31e1c2b83c2a770bd5e18f",
+            "nonce": "d71a6f4b9ac54774788f758cb4e576288d420804385ff1de7a2a5bf42b10b1dd",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "K7sB2LIEYlmT8WIVe60Lzm4JW6L5CrySrRQBIBMJEoqqPLU7ECn7NYMrkXI6bMTpG4jeI7zha0X9nmINqArhBQ"
+            "sig": "6MShZW4eM3DccxHCNtZf076VDeGs01WjiyGK-A8T59Qevg2DAlDcZImX49KSRBjBOSf1eHO61F0JhXOZO2LkCA"
           },
           "presentation_id": "8e811661241cd4d5ed3023333fd6af7e0f647d18c711588c4973b6b1601a1b90",
           "burn": {
@@ -1726,15 +1812,18 @@
               "false: work.witnessed_90d gte 25",
               "false: continuity.active_days_90d gte 10",
               "false: coupling.independent_owners gte 1",
-              "false: accountability.human_beneficiary eq 1"
+              "false: accountability.human_beneficiary eq 1",
+              "session_content_unknown"
             ],
             "mode": "enforce",
             "would_have": "block",
             "scope": "none",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
+              "standing_handle": "QU7Qhto_CxujlK_HGkRk_J5JtIWP1dn42Ur8eyaB2Ws",
+              "device": {
+                "bound": false
+              },
               "session_content": "unknown"
             },
             "presentation": {
@@ -1852,6 +1941,13 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "No registered device bound this presentation.",
+                      "fields": [
+                        "device.bound"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -1895,6 +1991,13 @@
                       "text": "No hardware-rooted act in the last 90 days.",
                       "fields": [
                         "work.hardware_rooted_90d"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "Nothing says what the session read.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     }
@@ -2000,9 +2103,10 @@
                 "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).",
                 "Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10).",
                 "It cites no one’s work but its own (asked: coupling.independent_owners gte 1).",
-                "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1)."
+                "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "Fewer than 10 commits a code forge witnessed (asked: work.compute.forge_witnessed gte 10). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10). It cites no one’s work but its own (asked: coupling.independent_owners gte 1). No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1)."
+              "reason": "Fewer than 10 commits a code forge witnessed (asked: work.compute.forge_witnessed gte 10). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10). It cites no one’s work but its own (asked: coupling.independent_owners gte 1). No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "replay": {
@@ -2101,11 +2205,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "9ae4f6509740282e593a0d6210f82f7b81318dce5ff7d2d2cb6be61e1e8be077",
+            "nonce": "cba452a50f0e7f6c4dcdeed1970634bde43aed0d6cf3e30fe641565f2292bfd2",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "Vez73beSygG73-i_2WxAr_zSJ-ClTZTGKkbeKBFm9WNJj4mDmGVRIJgB35hPfzuX7FDeu5PO5A8la-Mq-p1TCg"
+            "sig": "a3R5b6uOQeXR0_-UFZKaizksPph9np3Ic71FkBnh8DUusfH5GhPqrncU3IrgFRg7T7B2tl6i0xIIW_UBV6znCA"
           },
           "presentation_id": "664747b21ebd55e52da1cc653e13c50f6b8f9956fda4087bbd454118d88da392",
           "burn": {
@@ -2129,9 +2233,17 @@
             "scope": "none",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
-              "session_content": "unknown"
+              "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
+              "device": {
+                "bound": true,
+                "scheme": "tpm2_quote",
+                "non_exportability": "attested",
+                "device_ref": "lSASKDduOot275z8YmZkMJrRrwuuBRqWUpsRopMGPw8",
+                "continuity_days": 372,
+                "witnessed_share_bps": 7400,
+                "bound_via": "registration"
+              },
+              "session_content": "clean"
             },
             "presentation": {
               "id": "664747b21ebd55e52da1cc653e13c50f6b8f9956fda4087bbd454118d88da392",
@@ -2250,6 +2362,16 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.",
+                      "fields": [
+                        "device.bound",
+                        "device.non_exportability",
+                        "device.continuity_days",
+                        "device.witnessed_share_bps"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -2300,6 +2422,13 @@
                       "text": "100% of its work in the last 90 days is hardware-rooted.",
                       "fields": [
                         "share.witness_90d.hardware_rooted"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "The session read only input its device witnessed.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     }
@@ -2521,11 +2650,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "7fcf12c9a33e7c46fd25c471cae64e8798657454dc1651e6e29882bc76469764",
+            "nonce": "324cb2cfd2ad41a00df6dbfc6737808b393cf05ff90ad439b31c38a30d601965",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "YQ_SIM51bVjuyC7uIiaN5pMAxEngq8pYOF-9h98DMwP1DXyIYq8uvoB4nvc-VPjE9axn9Yoxopz9T2HwdKEsCw"
+            "sig": "SvuQvCMGvmsqdineJ71gLyYgnXpkjqerndoNVu4II9FpByfzsZjTMxIIYB32DmpTYouisDb8iBUfUPf6KUIRAg"
           },
           "presentation_id": "b9f672c99416098b49e73ce5e74c96f98d61ed191613b47f34cbdbbe2ddeff24",
           "burn": {
@@ -2545,15 +2674,18 @@
               "false: work.witnessed_90d gte 1",
               "false: share.issuer_90d.594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2 gte 10000",
               "false: share.measurement_90d.sha256:9f2c1a7e0d4b6c8e3a5f7d9b1c3e5a7f2d4b6c8e0a1f3d5b7c9e1a3f5d7b9c1e gte 10000",
-              "false: share.region_90d.us-central1 gte 10000"
+              "false: share.region_90d.us-central1 gte 10000",
+              "session_content_unknown"
             ],
             "mode": "enforce",
             "would_have": "block",
             "scope": "none",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
+              "standing_handle": "QU7Qhto_CxujlK_HGkRk_J5JtIWP1dn42Ur8eyaB2Ws",
+              "device": {
+                "bound": false
+              },
               "session_content": "unknown"
             },
             "presentation": {
@@ -2665,6 +2797,13 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "No registered device bound this presentation.",
+                      "fields": [
+                        "device.bound"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -2701,6 +2840,13 @@
                       "text": "No hardware-rooted act in the last 90 days.",
                       "fields": [
                         "work.hardware_rooted_90d"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "Nothing says what the session read.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     },
@@ -2826,9 +2972,10 @@
                 "No act in the last 90 days witnessed by anything other than the actor (asked: work.witnessed_90d gte 1).",
                 "Less than 100% of its work in the last 90 days ran on hardware attested under issuer root 594759594b9b6152… (asked: share.issuer_90d.594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2 gte 10000).",
                 "Less than 100% of its work in the last 90 days ran on hardware attested under launch measurement sha256:9f2c1a7e0d4b6c8e… (asked: share.measurement_90d.sha256:9f2c1a7e0d4b6c8e3a5f7d9b1c3e5a7f2d4b6c8e0a1f3d5b7c9e1a3f5d7b9c1e gte 10000).",
-                "Less than 100% of its work in the last 90 days ran on hardware attested in region us-central1 (asked: share.region_90d.us-central1 gte 10000)."
+                "Less than 100% of its work in the last 90 days ran on hardware attested in region us-central1 (asked: share.region_90d.us-central1 gte 10000).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "No act in the last 90 days witnessed by anything other than the actor (asked: work.witnessed_90d gte 1). Less than 100% of its work in the last 90 days ran on hardware attested under issuer root 594759594b9b6152… (asked: share.issuer_90d.594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2 gte 10000). Less than 100% of its work in the last 90 days ran on hardware attested under launch measurement sha256:9f2c1a7e0d4b6c8e… (asked: share.measurement_90d.sha256:9f2c1a7e0d4b6c8e3a5f7d9b1c3e5a7f2d4b6c8e0a1f3d5b7c9e1a3f5d7b9c1e gte 10000). Less than 100% of its work in the last 90 days ran on hardware attested in region us-central1 (asked: share.region_90d.us-central1 gte 10000)."
+              "reason": "No act in the last 90 days witnessed by anything other than the actor (asked: work.witnessed_90d gte 1). Less than 100% of its work in the last 90 days ran on hardware attested under issuer root 594759594b9b6152… (asked: share.issuer_90d.594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2 gte 10000). Less than 100% of its work in the last 90 days ran on hardware attested under launch measurement sha256:9f2c1a7e0d4b6c8e… (asked: share.measurement_90d.sha256:9f2c1a7e0d4b6c8e3a5f7d9b1c3e5a7f2d4b6c8e0a1f3d5b7c9e1a3f5d7b9c1e gte 10000). Less than 100% of its work in the last 90 days ran on hardware attested in region us-central1 (asked: share.region_90d.us-central1 gte 10000). Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "replay": {
@@ -2927,11 +3074,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "670dba96f2f358e44344240b874f9ce8ad7b855753b6569e2a8d65dc0c06f2ce",
+            "nonce": "705d83c45379a81f4617cf3fe949afd6a2238a66e6991dba327590e11d943d67",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "xRKrGYOoCdj-82UUex-hQ-KJq7036NIR3PGo28pcnddJiupUIm3pzJBuBcUX4vh9YvqmH5QKodm6zoOeIcjMBg"
+            "sig": "bc8al8RV3qiIN2K2JD867qh5JVDJzhwRrPvi1F67yMOMEmO-Nk0MgUTVpEl7ftb2pXPZ4O3DiAyyGmtJp4hrCA"
           },
           "presentation_id": "534130238283a6ce3f7b99c52814b2785212768afcc422d0b2f24427d7118eba",
           "burn": {
@@ -2955,9 +3102,17 @@
             "scope": "none",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
-              "session_content": "unknown"
+              "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
+              "device": {
+                "bound": true,
+                "scheme": "tpm2_quote",
+                "non_exportability": "attested",
+                "device_ref": "lSASKDduOot275z8YmZkMJrRrwuuBRqWUpsRopMGPw8",
+                "continuity_days": 372,
+                "witnessed_share_bps": 7400,
+                "bound_via": "registration"
+              },
+              "session_content": "clean"
             },
             "presentation": {
               "id": "534130238283a6ce3f7b99c52814b2785212768afcc422d0b2f24427d7118eba",
@@ -3070,6 +3225,16 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.",
+                      "fields": [
+                        "device.bound",
+                        "device.non_exportability",
+                        "device.continuity_days",
+                        "device.witnessed_share_bps"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -3120,6 +3285,13 @@
                       "text": "100% of its work in the last 90 days is hardware-rooted.",
                       "fields": [
                         "share.witness_90d.hardware_rooted"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "The session read only input its device witnessed.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     },
@@ -3362,11 +3534,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "5456e4851893ddf5ac81dd3b9c36a763e0be0c0d434c1c73caea7af6f4a2d557",
+            "nonce": "cada667dfc09ea7ab08b8fd13d603d5fd5d11fba8c7a9362c57e47d7be1faea0",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "D6FMh1iymyMHTztLVvh8LV6az78mAXAcpoG4sMROxXD4cVmUuq3tB-8ULCSdaQRnOiISf7Op_Pi8thFQJScnBw"
+            "sig": "yQfoUxQMxpBqy8OgVUzWRwes2TR0sW7RoDU7jboOEqeMpQm0r7bNbfQ-tcp4TJ3ZAkGSqnqdLHcfUsX2PcNSAQ"
           },
           "presentation_id": "b87b5177f985ebcf005e6c88e5acc72bfb96c8a6b719225bc3e0b294b5662c58",
           "burn": {
@@ -3383,15 +3555,18 @@
             "action": "Admit an agent to a site that requires a specific credential",
             "at": "2026-10-10T00:00:00.000Z",
             "reasons": [
-              "the presenter holds no record carrying the named credential"
+              "the presenter holds no record carrying the named credential",
+              "session_content_unknown"
             ],
             "mode": "enforce",
             "would_have": "block",
             "scope": "none",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
+              "standing_handle": "QU7Qhto_CxujlK_HGkRk_J5JtIWP1dn42Ur8eyaB2Ws",
+              "device": {
+                "bound": false
+              },
               "session_content": "unknown"
             },
             "presentation": {
@@ -3499,6 +3674,13 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "No registered device bound this presentation.",
+                      "fields": [
+                        "device.bound"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -3535,6 +3717,13 @@
                       "text": "No hardware-rooted act in the last 90 days.",
                       "fields": [
                         "work.hardware_rooted_90d"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "Nothing says what the session read.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     },
@@ -3641,9 +3830,10 @@
               ],
               "decision": "BLOCK",
               "reasons": [
-                "The presenter holds no record carrying the named credential."
+                "The presenter holds no record carrying the named credential.",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "The presenter holds no record carrying the named credential."
+              "reason": "The presenter holds no record carrying the named credential. Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "replay": {
@@ -3742,11 +3932,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "ef0457adb75bf123848e7e7c25304dcc476ed9e6a2573806eaff3319c7985ac3",
+            "nonce": "fa32e5f16ff767fbac42e8238e9a6624ce0e0b762413dff50121a89378f445d6",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "dHHOizQRul-S2AGF9-mNNyNGGDABKA85UshY7vJT4D3nQTYMA28771q0OZbmb-61Sc0EmO49SNAD0tU8T7VPDw"
+            "sig": "ZM4kYrBN8fgR4pXWbKjGb3l_qrpm_o-1HN0W7XAX7eCES07KAfxH5o-56nt7zku-EkkHKLx_QyYxO_stRA_EBA"
           },
           "presentation_id": "baaed684856c334b286a64bd0c7d73ebb2fd60aa8e23ae9a7b443c20fd0105cd",
           "burn": {
@@ -3772,9 +3962,17 @@
             "scope": "full",
             "binding": {
               "request_key_thumbprint": null,
-              "standing_handle": null,
-              "device": null,
-              "session_content": "unknown"
+              "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
+              "device": {
+                "bound": true,
+                "scheme": "tpm2_quote",
+                "non_exportability": "attested",
+                "device_ref": "lSASKDduOot275z8YmZkMJrRrwuuBRqWUpsRopMGPw8",
+                "continuity_days": 372,
+                "witnessed_share_bps": 7400,
+                "bound_via": "registration"
+              },
+              "session_content": "clean"
             },
             "presentation": {
               "id": "baaed684856c334b286a64bd0c7d73ebb2fd60aa8e23ae9a7b443c20fd0105cd",
@@ -3908,6 +4106,16 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "Bound to a registered device (tpm2_quote): its key is non-exportable, attested by the platform; 372 days of continuity, 74% of its witnessed acts.",
+                      "fields": [
+                        "device.bound",
+                        "device.non_exportability",
+                        "device.continuity_days",
+                        "device.witnessed_share_bps"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -3958,6 +4166,13 @@
                       "text": "100% of its work in the last 90 days is hardware-rooted.",
                       "fields": [
                         "share.witness_90d.hardware_rooted"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "The session read only input its device witnessed.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     },
@@ -4188,11 +4403,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "ee8e21fcc3a9d5c569c8ede8d6f44bfe590547db70e11d57f7057cf6f47ec7dd",
+            "nonce": "388efdcf5adda729db377ad56c1cfbb0b45398d8f3217939437b7640450abe00",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "qnC-On9iWzYdh8xUkEw-LNPQm8u_LI0OuEoSeLw_1XpbwNcAly4RBIt6lF7K5RPfJXfRcdIFzEu1WxF8RQ_3Aw"
+            "sig": "nr5iZe-nWh43lX7VueMMYhoLp5zHJo-weKBiZzgQUOjPy40Yc8IuN3GUsOZM0CXx9D9oihL7tAy-Vtnm07k3DA"
           },
           "presentation_id": "ff1bb38c791563409871038b3c9c620f3bf47bec7f519127604b74eebf8c82f3",
           "burn": {
@@ -4209,8 +4424,6 @@
             "action": "Let an agent operate a production control plane from one known machine",
             "at": "2026-10-10T00:00:00.000Z",
             "reasons": [
-              "presentation_extension_malformed: device",
-              "device_binding_required",
               "false: device.non_exportability eq 2",
               "false: device.continuity_days gte 30",
               "false: continuity.active_days gte 30",
@@ -4222,7 +4435,15 @@
             "binding": {
               "request_key_thumbprint": null,
               "standing_handle": "QU7Qhto_CxujlK_HGkRk_J5JtIWP1dn42Ur8eyaB2Ws",
-              "device": null,
+              "device": {
+                "bound": true,
+                "scheme": "secure_enclave_p256",
+                "non_exportability": "asserted",
+                "device_ref": "dvTMMzgUT1HHsIKZ-pAiUgmG0MrvT6GdfK7RVoqLSAQ",
+                "continuity_days": 0,
+                "witnessed_share_bps": 0,
+                "bound_via": "unapproved"
+              },
               "session_content": "clean"
             },
             "presentation": {
@@ -4340,6 +4561,16 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "Bound to a registered device (secure_enclave_p256): its key is non-exportable only as the device asserts it — no platform attestation backs that; 0 days of continuity, 0% of its witnessed acts.",
+                      "fields": [
+                        "device.bound",
+                        "device.non_exportability",
+                        "device.continuity_days",
+                        "device.witnessed_share_bps"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -4376,6 +4607,13 @@
                       "text": "No hardware-rooted act in the last 90 days.",
                       "fields": [
                         "work.hardware_rooted_90d"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "The session read only input its device witnessed.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     }
@@ -4477,14 +4715,12 @@
               ],
               "decision": "BLOCK",
               "reasons": [
-                "Refused: a field of the presentation is not in its stated shape (presentation_extension_malformed: device).",
-                "Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required).",
                 "The device key is not attested as non-exportable by the platform (asked: device.non_exportability eq 2).",
                 "The bound device has too little continuity (asked: device.continuity_days gte 30).",
                 "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).",
                 "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
               ],
-              "reason": "Refused: a field of the presentation is not in its stated shape (presentation_extension_malformed: device). Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required). The device key is not attested as non-exportable by the platform (asked: device.non_exportability eq 2). The bound device has too little continuity (asked: device.continuity_days gte 30). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+              "reason": "The device key is not attested as non-exportable by the platform (asked: device.non_exportability eq 2). The bound device has too little continuity (asked: device.continuity_days gte 30). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
             }
           },
           "replay": {
@@ -4583,11 +4819,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "d59a16013bf0d3c635f0c3134a25c4e03957b1000068a5eea306ad7b729f3dcf",
+            "nonce": "bf8f79feaa83c13561521bb388005a1b96ce4c672457ee32427dc0a1b2562755",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "5azEy0EOaDDt3PpItfAhOKiXnu2AS-HzWATjrLpbMrI4m5tN8jYp03kLYnfXAcppglsjW-4LybcGIkY9lK4LAQ"
+            "sig": "8oucv-pV9-fJWU4Tlo92wCn1g8b8fKcrTx2ugbRMDrOIOrmP5pOxUWjlGTv89gfvNU-ttb7eA_cqSl1v3TGnBg"
           },
           "presentation_id": "5b9097db83c6989fcbd00e7f4cf67b9a14539dfe3764ef00492e0d1c446f4394",
           "burn": {
@@ -5371,11 +5607,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "da70843944f211ee32404d0c571f8250bb64ecb8456931d1995ec8e8fb365c06",
+            "nonce": "16a5682e5ea8bdd50ce09495ac1587452adc42132db29b78c50b793a02505b04",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "0u1uTG0X2qwDNNkahhcVgwz-eY8LaZQHtATMEoS_VrN86T64SOdr-RXnNIBdBLb8hvEi9h6CMiQCAKYxGM-XBg"
+            "sig": "om7PM28KgrV8rmTvL4cqYvYGtTRhkUlG_KoRifAhUpWhretqRBhw8sCsT6uIFYvTqdXy3eeKQB673wP3GZQgCg"
           },
           "presentation_id": "e73455814cf446cd0a7cd0b2e4d4420aab66d73d36b3d69c9931ad633a54014a",
           "burn": {
@@ -5393,7 +5629,8 @@
             "at": "2026-10-10T00:00:00.000Z",
             "reasons": [
               "false: continuity.active_days gte 30",
-              "false: work.witnessed_90d gte 25"
+              "false: work.witnessed_90d gte 25",
+              "session_content_unknown"
             ],
             "mode": "enforce",
             "would_have": "block",
@@ -5655,9 +5892,10 @@
               "decision": "BLOCK",
               "reasons": [
                 "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).",
-                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+              "reason": "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "replay": {
@@ -5756,11 +5994,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "a9fbcfe9292d6dc04118f747e677160f3424ae5f342666f8cb4639e8cdd71299",
+            "nonce": "0727e2d31bd6212917f4f4b374fa66df03697133f0bcf271b256353fad421e54",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "wYKjnQq0I3xk-LTv5v47t2PE_Fy9aOrcPqIaVijuTxPamyx7Un42Rhs7CTcGhQThfJsZ7oOpXiypaUttdDczCg"
+            "sig": "FQG7fLwW6Kq1Q3zkDCRoP_sjp4LgGw3QVZpdp-98mgoY6jScgcdP0gGbqEk7pJ0_EUFvbj3LrWvprFD2NI7hCg"
           },
           "presentation_id": "898c2c863390fddb3bd2b88698dc8033e9c8577ecff7edcfb219c5948830da19",
           "burn": {
@@ -6850,11 +7088,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "a2cfb791c21da83047de15808051f3bec9c19ac7dcd1e801cd68256be54321a2",
+            "nonce": "4ac3e4ad2a8694d42ee74eef7e4b5f4054c23c3e9fc8e876d032cb0bd67a2ec8",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "nxUo5_RNw94N2DUtMmopxM86I2E_3Hs7ex6LsSQKARDVR9zpUar6h8bXohmq1L46Z0IrAmXpqSEI80hj4kuzCQ"
+            "sig": "N1ZcvtxfmmkzSYcSl32lvT8o_5HOR3UOSUGxDWAXCVdF7zlC6e5jDAlIhlwyxjqAL4N6qNBcpvQE6PPGaP6rBA"
           },
           "presentation_id": "ea493eadec476a3918d3e233fc227287f49254b82f8c9e9f9351230c8d3c1b73",
           "burn": {
@@ -6874,6 +7112,7 @@
               "false: accountability.human_beneficiary eq 1",
               "false: continuity.active_days gte 30",
               "false: work.witnessed_90d gte 25",
+              "session_content_unknown",
               "every payment release is approved by two people"
             ],
             "mode": "enforce",
@@ -7150,9 +7389,10 @@
                 "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).",
                 "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).",
                 "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown).",
                 "Every payment release is approved by two people."
               ],
-              "reason": "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Every payment release is approved by two people."
+              "reason": "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Nothing says what the session read, so a person must approve the action (session_content_unknown). Every payment release is approved by two people."
             }
           },
           "replay": {
@@ -7251,11 +7491,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "c28cada851e695dd609329c9c0a702ba20c86c0a6526c4be5294433b60599f7e",
+            "nonce": "cb2b5e3ddfaa06f6672ef2dd0434e88747666f0ba48e5388bea61d1cb07e4db5",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "0DLgLX_byJc8KTUOXr1iFaeFizIXvrW02cMnPf1wd9Ki7k0fk5MBOl9eOP95MjNxbmUUhvgWHOsvuLb0TLXzAQ"
+            "sig": "INHUp9C2FbyPvGnBN_BQD1cDlQYVCx4Ck40nRns3gYZ1H1YZfNwCN_4qZEMnAAF6rcH-hdxHaV5z0ODB5dxEBA"
           },
           "presentation_id": "ad608b113996cc2785e8fbdee57049de0a935addf2040d25ad1021fb884108d4",
           "burn": {
@@ -7311,10 +7551,10 @@
                     "wallet:wallet_h_illustrative_treasurer"
                   ]
                 },
-                "nonce": "9ca040d0d26d703ba9428e9934958a3ddc2344f282a45400d6c96b746591565a",
+                "nonce": "42b56e9fe4f30832cc2dc64af2ca8a0a95cbb37481b868c0a09eaa2e5e6399eb",
                 "iat": 1791590400,
                 "exp": 1791594000,
-                "sig": "WfYxvMLntNvZBEGMkd4E2pswEX5kLKf2l6pFfTM6lpzTPjPGtHFt-hN_MYsrKprFumwVwzbaonYmwkxcncyCBA"
+                "sig": "JIggH7LBS-rgS01xoYnp-boRqJ_P0tFX-k-QraReDxatg3RglsCY8I-hSlDlDa6gHv3YLtVcx3jstpDudKosDQ"
               }
             },
             "binding": {
@@ -7745,10 +7985,10 @@
                   "wallet:wallet_h_illustrative_treasurer"
                 ]
               },
-              "nonce": "9ca040d0d26d703ba9428e9934958a3ddc2344f282a45400d6c96b746591565a",
+              "nonce": "42b56e9fe4f30832cc2dc64af2ca8a0a95cbb37481b868c0a09eaa2e5e6399eb",
               "iat": 1791590400,
               "exp": 1791594000,
-              "sig": "WfYxvMLntNvZBEGMkd4E2pswEX5kLKf2l6pFfTM6lpzTPjPGtHFt-hN_MYsrKprFumwVwzbaonYmwkxcncyCBA"
+              "sig": "JIggH7LBS-rgS01xoYnp-boRqJ_P0tFX-k-QraReDxatg3RglsCY8I-hSlDlDa6gHv3YLtVcx3jstpDudKosDQ"
             }
           }
         },
@@ -7770,6 +8010,9 @@
             "mode": "enforce",
             "would_have": "allow",
             "scope": "release_this_payment_once",
+            "approval": {
+              "request_id": "apr_illustrative_payment_two"
+            },
             "binding": {
               "request_key_thumbprint": null,
               "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
@@ -8130,11 +8373,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "899fbf7aaf9c4c84fbd263dfa3009c88ee70b8244f35dccf64480286510bd70b",
+            "nonce": "d0c87ccaf9843589d7c0b757788e0642b92a622cc18d0a52a1253b609e1cd610",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "k_GFIqUowVcnhY5swn0UIqG0ZHJ63X2QYVGcwfi4_1PzAlIMjslgFFDO4Y4CXhEkyC4OKBlEfD6xoY3yUeqtBA"
+            "sig": "NC6z8kNUZAf84fVIDCUNVGe_MAQAeuAhkGV1yZF71e-UKyH8SFeQBKGJ62Zgd3-OnBz4-ZI4hz3iKDMdWnPWCQ"
           },
           "presentation_id": "537e3e7b9c5d9c4ed807879f624d0d5fd204ad485eaecdd19ccb957cc4135899",
           "burn": {
@@ -8151,8 +8394,6 @@
             "action": "Keep an agent’s long-lived session open only while its standing holds",
             "at": "2026-10-10T00:00:00.000Z",
             "reasons": [
-              "presentation_extension_malformed: device",
-              "device_binding_required",
               "false: continuity.active_days gte 30",
               "false: work.witnessed_90d gte 25"
             ],
@@ -8162,7 +8403,15 @@
             "binding": {
               "request_key_thumbprint": "Emysvk1Mownc-FAd9Tr60nzXKADTNmgMCbTVJmK27Mg",
               "standing_handle": "QU7Qhto_CxujlK_HGkRk_J5JtIWP1dn42Ur8eyaB2Ws",
-              "device": null,
+              "device": {
+                "bound": true,
+                "scheme": "secure_enclave_p256",
+                "non_exportability": "asserted",
+                "device_ref": "dvTMMzgUT1HHsIKZ-pAiUgmG0MrvT6GdfK7RVoqLSAQ",
+                "continuity_days": 0,
+                "witnessed_share_bps": 0,
+                "bound_via": "unapproved"
+              },
               "session_content": "clean"
             },
             "presentation": {
@@ -8262,6 +8511,16 @@
                         "continuity.chain_depth"
                       ],
                       "source": "disclosed"
+                    },
+                    {
+                      "text": "Bound to a registered device (secure_enclave_p256): its key is non-exportable only as the device asserts it — no platform attestation backs that; 0 days of continuity, 0% of its witnessed acts.",
+                      "fields": [
+                        "device.bound",
+                        "device.non_exportability",
+                        "device.continuity_days",
+                        "device.witnessed_share_bps"
+                      ],
+                      "source": "disclosed"
                     }
                   ]
                 },
@@ -8298,6 +8557,13 @@
                       "text": "No hardware-rooted act in the last 90 days.",
                       "fields": [
                         "work.hardware_rooted_90d"
+                      ],
+                      "source": "disclosed"
+                    },
+                    {
+                      "text": "The session read only input its device witnessed.",
+                      "fields": [
+                        "session.content"
                       ],
                       "source": "disclosed"
                     }
@@ -8399,12 +8665,10 @@
               ],
               "decision": "BLOCK",
               "reasons": [
-                "Refused: a field of the presentation is not in its stated shape (presentation_extension_malformed: device).",
-                "Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required).",
                 "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).",
                 "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
               ],
-              "reason": "Refused: a field of the presentation is not in its stated shape (presentation_extension_malformed: device). Refused: this gate requires a presentation bound to a registered device, and this one is not (device_binding_required). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+              "reason": "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
             }
           },
           "replay": {
@@ -8503,11 +8767,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "eacc2d5fce892f49ad5d8f6b91fb2f2fd9531230e32c891dc9724f7a5ed91085",
+            "nonce": "a97718a48aa514d9073be709c8da72081fc7901ce2e43fe0685a2bbe4980c22d",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "JpgvFd9svVQwJ_rmZVk6ynQxB8AAPnbIJKQB6M2eZSjD7i6QkjefVLkf4ry3n20PkNkR-Kqo4ab2fsqxAhh5Cg"
+            "sig": "CgT3OXuap1UwrS6SWCX-m9Ozzyy3M2PDxdZ9ld4O9ha8Gsmo1zOS55ysxEAtCZdyKmZFOF7RqRDkt00jETqoAA"
           },
           "presentation_id": "25c446c66f41a9c1ad25b3b0dc201a9a4c89324ef2edb38321b5578e100a72bb",
           "burn": {
@@ -9914,11 +10178,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "66188fc449101ece0da5ed36c94f47ddf9475ba5a79c940dba04f8d15fc548f1",
+            "nonce": "71e48225f0bd486c7e29752af4cdb3418468c4b13a9ebc99ee88bf7cf61c99d8",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "hMn75Cc9q1UeQANQ-NPecPOh3wfom-Be4AW3pfbJeLmOVcLlg5dRBOPdF5x3gx0G0S9hmLvjVWCwhKhaG-ehAQ"
+            "sig": "frKZvDxlalQ0uXvcPIV83I0Q_QOkggu92hHpFtbt2NwjZ1XKsOPKz3M1k3cLiQlg7Mr4sbSK00GB-_zfG4LxAg"
           },
           "presentation_id": "cc87aca289b5f64a4e3f788abb1ce780fac094b4ec789faf4f96abd84b1b06cf",
           "burn": {
@@ -10301,11 +10565,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "e95ac43d1b889414ce62e1b1974b4876583273b1d5e50383997ffa15ea953efd",
+            "nonce": "60cecf5cdecf9d78fffcacbdd4a4d9a1e6cd7b719eaa122d5c3ee5763323d274",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "53dCMDZraSBlfANFiK5iwYeSUgvfg4TVAOjcx2wsBil7PMLq5nl30aji0Ne818gYncM9vusmsAWRFf_wTvmdCw"
+            "sig": "1ua8MLe59qSjbke_M5_UMf_SnJDtR14R_u1kQD3zRoaUmCMbczHjiDYmRPW0D_3vETSxsxmhGapUwazWU_IRAw"
           },
           "presentation_id": "da3a8015b6cba8baa746680526b12c7a542803e8002f31b59c0178b2e7706c92",
           "burn": {
@@ -10746,9 +11010,7 @@
                 "action_class": "session-content-step-up",
                 "text": "Apply a change an agent drafted in a session at gate.example.com, for 0x9493c31d5abf66ac25912ab08edcee6e004e1783, with the narrower scope \"apply_this_change_once\". The presenter's record did not meet: session_content_tainted.",
                 "fields": {
-                  "objections": [
-                    "session_content_tainted"
-                  ],
+                  "objections": "session_content_tainted",
                   "policy": "session-content-step-up",
                   "presenter": "0x9493c31d5abf66ac25912ab08edcee6e004e1783",
                   "scope": "apply_this_change_once"
@@ -10763,10 +11025,10 @@
                     "linked_human"
                   ]
                 },
-                "nonce": "83aeaa73a000a9a25538a34cb6b9feaa21ca5de61e3259b93b9342172e587b4a",
+                "nonce": "717575b61da67490fa9902b8f72e432e276feda24e5b9243ae7c7cffe9435fed",
                 "iat": 1791590400,
                 "exp": 1791594000,
-                "sig": "PmfZr35rH9e6Nf0kiOX-AQYeedbrZy6iLPbS3xnHCnby2Ui-JTENmIXSW_svpLndEIYrFblASZOy6-JYT1njDw"
+                "sig": "TMYrGzXHVK9Ft9FafQrV2Qb3J5V449NXGvoz2EPra6mcJlu-lq-KCVA-YFtSDErSrwlOx3SHI88JcnoMpuRLDQ"
               }
             },
             "binding": {
@@ -11092,9 +11354,7 @@
                 "action_class": "session-content-step-up",
                 "text": "Apply a change an agent drafted in a session at gate.example.com, for 0x9493c31d5abf66ac25912ab08edcee6e004e1783, with the narrower scope \"apply_this_change_once\". The presenter's record did not meet: session_content_unknown.",
                 "fields": {
-                  "objections": [
-                    "session_content_unknown"
-                  ],
+                  "objections": "session_content_unknown",
                   "policy": "session-content-step-up",
                   "presenter": "0x9493c31d5abf66ac25912ab08edcee6e004e1783",
                   "scope": "apply_this_change_once"
@@ -11109,10 +11369,10 @@
                     "linked_human"
                   ]
                 },
-                "nonce": "a6072232202cffc62b338f44417e0d080332a24edf4b93c90439cfe983c97e01",
+                "nonce": "e43c216c0a333664e7b3c0357a030020d2c1b586ec58b7fb2dea08a1eb56c992",
                 "iat": 1791590400,
                 "exp": 1791594000,
-                "sig": "uWdqs85b_wue1c-aRLjGVUNYR873iGzC-5gylZVy70SBH_9qwxNbvo1j0_GUH6C0TwDoZPZ7i0FHT2YL21SAAA"
+                "sig": "BQN7cPWj5R4z_rynW_pfGknCPQC6XcG0xsXumshLbQgXCyhKeKFoVU45N59kdOfvGhtjJ2LPwz_gS4_j2Vj2Aw"
               }
             },
             "binding": {
@@ -11423,6 +11683,9 @@
             "mode": "enforce",
             "would_have": "allow",
             "scope": "apply_this_change_once",
+            "approval": {
+              "request_id": "apr_illustrative_session_change"
+            },
             "binding": {
               "request_key_thumbprint": null,
               "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
@@ -11733,11 +11996,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "d7d84e68921701fa25387cfa54017be59a71045eebfef9b82ca8da5b1aaf040c",
+            "nonce": "8a92a484c90d59ea8e2899398890a5a10986cfa2db6d9b96a4dc936ac688abbd",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "25UU46H3Gl9WTTjbLBJRSohx-IiN3Ji-VXdmrScaxsIWYugTInoQfZOlc35QmjIwB49aaWpBR2uBHsKFC0BQDw"
+            "sig": "yfDDx7sh5FPG2MAQutGNPZaB-y0Yj-zxGBE_VF7vA43ECpde7HkDyeJn3fC6_Kbjr3n6knFFq1Xscuh0HkkLCw"
           },
           "presentation_id": "a4889e711d35352aa74a77e9df95be47aff44b5e37b0e617b1618c958f952c48",
           "burn": {
@@ -11755,7 +12018,8 @@
             "at": "2026-10-10T00:00:00.000Z",
             "reasons": [
               "false: continuity.active_days gte 30",
-              "false: work.witnessed_90d gte 25"
+              "false: work.witnessed_90d gte 25",
+              "session_content_unknown"
             ],
             "mode": "enforce",
             "would_have": "block",
@@ -12017,9 +12281,10 @@
               "decision": "BLOCK",
               "reasons": [
                 "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).",
-                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+              "reason": "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "replay": {
@@ -12118,11 +12383,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "d8bb5ff0fe88db2d02802d31154e799510075127f8b2649996d985c2d0e1098a",
+            "nonce": "16a29eaa32ea2d9a8dd2d575c53af539bd4d9cfc9f4d5c36497fc76e5741e620",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "njXiQOvsmfpwTNnyQNKMh-6XeyDfxxq03S4aI5_gSRj0yBEynEqA6ncOt_pQjxfuO1VE_QVwMuUqBMfz2aKODA"
+            "sig": "-j111P-47erxD4X45veCrTFCQZG-Y-xddDwm9Pi3Ne1z6Yy-yoCtMV-Ke62sSZEAS_l-1xKN7KQE2qk79GAWBg"
           },
           "presentation_id": "c7693cc217d7a8ca64eb73260a5c389e636df21f17ce7d553c4979b9c7871f56",
           "burn": {
@@ -12544,7 +12809,7 @@
               "presentation_id": "c7693cc217d7a8ca64eb73260a5c389e636df21f17ce7d553c4979b9c7871f56",
               "outcome": "completed",
               "occurred_at": 1791594000,
-              "sig": "3dvQyyMftbn0OBx5tfIaeNmgRT6EkttWA87Xt7fSDiqNhg9kiMgP-RqiSVEqF_zM7-4mLfm49cab9u7mmf7WAw"
+              "sig": "4rd_AMrd6UG0BkFIDTctnJNcjUx2dqJBLP19B7EWcR5mGuvPqB5VAqco4J3KEXQ0jwFO5wHLePeGb-8in3DtBw"
             },
             "status": 201,
             "response": {
@@ -12568,7 +12833,7 @@
               "outcome": "exceeded_scope",
               "occurred_at": 1791594000,
               "detail_sha256": "sha256:a0f5448dd0903281aea85f49c9b1acc512f4d27a46192f89847182c3d0a8ecb9",
-              "sig": "xgWMDC7RzRpyXFSl09Ornnpb5Vvviits2HQzVXbf0EY-GIz8d7GwEMuoMv1wn_ca6dnh5ayc_HQGSBpTWuCmBQ"
+              "sig": "tW47bOqUjuzAFHhEh0dVlmDbXuRclcpyqo5tB9XDvb6lKvXZBuu8Ebvh-O6XymM0QGF1w95RyUeUHi7p7RO5CA"
             },
             "status": 201,
             "response": {
@@ -12591,7 +12856,7 @@
               "presentation_id": "c7693cc217d7a8ca64eb73260a5c389e636df21f17ce7d553c4979b9c7871f56",
               "outcome": "paid",
               "occurred_at": 1791594000,
-              "sig": "nbDu53z8lOnUMfzwxoaYXzXZSdY2wI7Yn3kV1SoIJFQ53I-D8RD15038jpEoyiJ-ILgJEZp-KcxzSxj4UXjBAA"
+              "sig": "k31NAyoYhiijttHWdMG9IN5_EzT0yUyqWN9jn2p4smMuySxxL2lqU5h4bFUznbOP2wWb1HxapuwYoawdCVWxBw"
             },
             "status": 409,
             "response": {
@@ -12613,7 +12878,7 @@
               "presentation_id": "a4889e711d35352aa74a77e9df95be47aff44b5e37b0e617b1618c958f952c48",
               "outcome": "completed",
               "occurred_at": 1791594000,
-              "sig": "ISAYn9lGWBedp009qih4qheFLYSg2P6fXRVlu3NCfaBSgOjhGBj4OKbn7G_fUSrnBIZ1zM2crucMtQF66qVkBQ"
+              "sig": "EhDAsiDbrVx7sVPMOM8Inf3MSUprko1KDLy2TnHWiOLCBT9JVG7EjZJ1O-TrzF8rb5vJF_KtUq45P0Zp4cLTDg"
             },
             "status": 404,
             "response": {
@@ -12642,11 +12907,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "b943068770562f13a7b09b7c36afe8ab7d4b05e36ff426b707b7dc664729e94a",
+            "nonce": "eaafb72c191ad56282ba8f36502ff0dadfed7296db4cb3e088e171487e9f09b7",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "NIUwAhj3pXStJc7X7h6rjyslsEK5nqEnDULepoB5DM6UsCZ8tpc158cdym7xh3jBR3qXt4BECr1ufJKuWcFhDA"
+            "sig": "nmfThJy2doBiLLPOgeLKrZa9qn202S9C20YZZ_hY0fqu_Zl7N5QOAKt89DnqwJ_5nYbSD2E8hi-AAEWimk40Dw"
           },
           "presentation_id": "7855db09ee768f1181c3d0e37d9a2ae62b92f46567632aacc8b454cc5272a189",
           "burn": {
@@ -12665,7 +12930,8 @@
             "reasons": [
               "false: accountability.human_beneficiary eq 1",
               "false: continuity.active_days gte 30",
-              "false: work.witnessed_90d gte 25"
+              "false: work.witnessed_90d gte 25",
+              "session_content_unknown"
             ],
             "mode": "enforce",
             "would_have": "block",
@@ -12934,9 +13200,10 @@
               "reasons": [
                 "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).",
                 "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).",
-                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+              "reason": "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "replay": {
@@ -13035,11 +13302,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "1df0e57060ef2976887cc18d6a48854ea3760d5c33ee957949c874b777090ab0",
+            "nonce": "78cd259ae612bcd0fc85d982567e7597a53d7235a6515d1311fed23c9112258f",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "F2fcqrOBjNRKElUUWaTcFc9-oeqNj22iGUFG35m-C8FR-BTFiybH5_AnF2X8wkHLoY64ZlJiM_j2sWUgICBbCg"
+            "sig": "BT5uALEOnxAuUMPIPHRYlpc-b2kV2XgjTAk6JXBsxWK-h7mnulzdlXO6KvSQCr6GgaRhOLx6pNg3VyX8CzgTBA"
           },
           "presentation_id": "d80b3b9abcee67bdfb80a948ab8d6456abae0a188562896a374c37f124572d82",
           "burn": {
@@ -13469,7 +13736,8 @@
               "monitor: admitted; enforcement would have blocked",
               "false: accountability.human_beneficiary eq 1",
               "false: continuity.active_days gte 30",
-              "false: work.witnessed_90d gte 25"
+              "false: work.witnessed_90d gte 25",
+              "session_content_unknown"
             ],
             "mode": "monitor",
             "would_have": "block",
@@ -13740,9 +14008,10 @@
                 "Admitted in monitor mode; enforcement would have refused (monitor: admitted; enforcement would have blocked).",
                 "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).",
                 "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).",
-                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "Admitted in monitor mode; enforcement would have refused (monitor: admitted; enforcement would have blocked). No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+              "reason": "Admitted in monitor mode; enforcement would have refused (monitor: admitted; enforcement would have blocked). No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "detail": {
@@ -13767,6 +14036,7 @@
               "false: accountability.human_beneficiary eq 1",
               "false: continuity.active_days gte 30",
               "false: work.witnessed_90d gte 25",
+              "session_content_unknown",
               "step_up_device_binding_required",
               "step_up_approval_required"
             ],
@@ -13780,7 +14050,8 @@
               "reasons": [
                 "false: accountability.human_beneficiary eq 1",
                 "false: continuity.active_days gte 30",
-                "false: work.witnessed_90d gte 25"
+                "false: work.witnessed_90d gte 25",
+                "session_content_unknown"
               ],
               "action": {
                 "v": 1,
@@ -13788,13 +14059,9 @@
                 "gate": "gate.example.com",
                 "kid": "gate-k1",
                 "action_class": "payout-change",
-                "text": "Change where an agent’s earnings pay out at gate.example.com, for 0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f, with the narrower scope \"one_payout_change_held_for_review\". The presenter's record did not meet: false: accountability.human_beneficiary eq 1; false: continuity.active_days gte 30; false: work.witnessed_90d gte 25.",
+                "text": "Change where an agent’s earnings pay out at gate.example.com, for 0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f, with the narrower scope \"one_payout_change_held_for_review\". The presenter's record did not meet: false: accountability.human_beneficiary eq 1; false: continuity.active_days gte 30; false: work.witnessed_90d gte 25; session_content_unknown.",
                 "fields": {
-                  "objections": [
-                    "false: accountability.human_beneficiary eq 1",
-                    "false: continuity.active_days gte 30",
-                    "false: work.witnessed_90d gte 25"
-                  ],
+                  "objections": "false: accountability.human_beneficiary eq 1; false: continuity.active_days gte 30; false: work.witnessed_90d gte 25; session_content_unknown",
                   "policy": "graduated-enforcement",
                   "presenter": "0xb58ae8f4cc3f85c186c36fc6fb0ce1823e12305f",
                   "scope": "one_payout_change_held_for_review"
@@ -13809,10 +14076,10 @@
                     "linked_human"
                   ]
                 },
-                "nonce": "198a224db7de46b52ee735adf594021b0a9e80d2bdf7960995871779a534080d",
+                "nonce": "88d1dbca6d7dd2fea06e7cecd440a75c654cf565f8142aec918d317ac868b75d",
                 "iat": 1791590400,
                 "exp": 1791594000,
-                "sig": "S9FSKPrupqvMjVCWXIuoh4fV0qildVcNFAXvUD23BSgJdb8nl0BshJmB7OVMPjuSk_XHAoy-Zo8f7cn-LqPPDA"
+                "sig": "mm2FH3qZaY6DMVyszZdO_csNj7n8LShtGDSKwhlkVgwj0KV_D2debrTjW1mMIQaavRB65m5URMRnVsKsnn6WDw"
               }
             },
             "binding": {
@@ -14080,10 +14347,11 @@
                 "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).",
                 "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).",
                 "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown).",
                 "A step-up needs a presentation bound to a registered device (step_up_device_binding_required).",
                 "A step-up needs a person to approve the action this gate wrote (step_up_approval_required)."
               ],
-              "reason": "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). A step-up needs a presentation bound to a registered device (step_up_device_binding_required). A step-up needs a person to approve the action this gate wrote (step_up_approval_required)."
+              "reason": "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Nothing says what the session read, so a person must approve the action (session_content_unknown). A step-up needs a presentation bound to a registered device (step_up_device_binding_required). A step-up needs a person to approve the action this gate wrote (step_up_approval_required)."
             }
           },
           "detail": {
@@ -14095,7 +14363,8 @@
               "reasons": [
                 "false: accountability.human_beneficiary eq 1",
                 "false: continuity.active_days gte 30",
-                "false: work.witnessed_90d gte 25"
+                "false: work.witnessed_90d gte 25",
+                "session_content_unknown"
               ]
             }
           }
@@ -14114,7 +14383,8 @@
             "reasons": [
               "false: accountability.human_beneficiary eq 1",
               "false: continuity.active_days gte 30",
-              "false: work.witnessed_90d gte 25"
+              "false: work.witnessed_90d gte 25",
+              "session_content_unknown"
             ],
             "mode": "enforce",
             "would_have": "block",
@@ -14383,9 +14653,10 @@
               "reasons": [
                 "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1).",
                 "Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30).",
-                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+                "Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).",
+                "Nothing says what the session read, so a person must approve the action (session_content_unknown)."
               ],
-              "reason": "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25)."
+              "reason": "No person is linked to this agent or answers for it (asked: accountability.human_beneficiary eq 1). Fewer than 30 distinct days active under witness (asked: continuity.active_days gte 30). Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25). Nothing says what the session read, so a person must approve the action (session_content_unknown)."
             }
           },
           "detail": {

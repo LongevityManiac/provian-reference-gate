@@ -40,7 +40,7 @@ async function main(): Promise<number> {
 
   if (command === 'issue') {
     const presenter = flag('--presenter');
-    const challenge = gate.issueChallenge(policy, presenter ? { presenter } : {});
+    const challenge = await gate.issueChallenge(policy, presenter ? { presenter } : {});
     process.stdout.write(`${JSON.stringify(challenge)}\n`);
     return 0;
   }

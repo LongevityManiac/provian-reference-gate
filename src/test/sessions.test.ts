@@ -43,7 +43,7 @@ async function setup(o: { feed?: boolean; modes?: Record<string, EnforcementMode
     const env = parseGateChallenge(decodeChallengeHeader(challengeHeader))!;
     return forgeReputationToken({ issuer, presenter: makePresenter(), nowSeconds: NOW, facts: { ...establishedPresenter().facts },
       challenge: { audience: env.audience, challenge: env.challenge, expiresAt: env.expiresAt as number, predicates: env.predicates ?? [], requester: { type: 'domain', id: DOMAIN } },
-      extraPayload: payload });
+      extraPayload: { session_content: 'clean', ...payload } });
   };
   const authorize = (req: SignedRequest, payment?: PaymentConfig) => authorizeRequest(gate, policy, req, { nonceStore: nonces, ...(payment ? { payment } : {}) });
   const rkHeader = Buffer.from(JSON.stringify(rk.publicJwk)).toString('base64url');

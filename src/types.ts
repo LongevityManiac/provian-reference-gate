@@ -8,7 +8,7 @@
 import type { CanonicalDisclosureRequest, DisclosureAnswer } from '@provian/agent-sdk';
 import type { GateReport } from './report.js';
 import type { PresentationExtensions } from './presentation-extensions.js';
-import type { ApproverSource, GateAction } from './gate-action.js';
+import type { ApproverSource, GateAction, GateActionFieldValue } from './gate-action.js';
 
 /**
  * How a gate enforces one action class:
@@ -84,6 +84,16 @@ export interface VerifiedView {
 export interface GatePolicy {
   /** URL-safe id, e.g. `payment-rail`. */
   readonly slug: string;
+  /**
+   * The policy's revision, which its author changes whenever its behavior changes — including any
+   * value its rule functions close over. A gate cannot read a closure, so this string is how a
+   * decision made before a restart (or on another instance) is known to have been made under the same
+   * rules: a recorded decision is reused across processes only under the same revision. The revision
+   * counts only for a policy made with `definePolicy`, and only for the exact rule functions it was
+   * defined with: a copy that replaces a rule function does not inherit it. Otherwise a decision is
+   * reused only inside the process that made it, for the same policy object.
+   */
+  readonly revision?: string;
   readonly name: string;
   /** The consequential action this policy guards, in one line. */
   readonly action: string;
@@ -104,20 +114,29 @@ export interface GatePolicy {
   disclosed?(view: VerifiedView): string[];
   /**
    * Objections a gate-written approval can satisfy (in enforce and step_up modes alike): the request
-   * is admitted only with a device-bound presentation and an approved gate action. The reference
-   * helper is `sessionContentStepUp` (clean passes; tainted or unknown steps up).
+   * is admitted only with a device-bound presentation and an approved gate action. These are added to
+   * the session-content rule (`sessionContent`), which applies to every policy unless it opts out.
    */
   stepUp?(view: VerifiedView): string[];
+  /**
+   * The session-content rule, the default for EVERY policy: a session the presenter's device observer
+   * saw read only witnessed input (`clean`) passes; `tainted` or `unknown` — including a presentation
+   * with no device statement — steps up to a gate-written approval (`sessionContentStepUp`). Set
+   * `'off'` to opt this policy out explicitly. Absent means `'step_up'`.
+   */
+  readonly sessionContent?: 'step_up' | 'off';
   /** The action class this policy guards — the unit a mode is set for. Default: the slug. */
   readonly actionClass?: string;
   /** The narrower scope admitted after a step-up (default `step_up`). */
   readonly stepUpScope?: string;
   /**
    * The exact action a step-up asks a person to approve, written by the gate from its own state
-   * (e.g. a payment's amount and recipient). The gate adds `policy` and `scope` to `fields`.
-   * Default: the policy's action, the presenter and the objections.
+   * (e.g. a payment's amount and recipient). The gate adds `policy` and `scope` to `fields`. Field
+   * values are strings (at most 512 characters), finite numbers or booleans, at most 30 of them
+   * besides `policy` and `scope`, keys of letters, digits, `_`, `.` or `-`: what the relay carries.
+   * Default: the policy's action, the presenter and the objections (joined into one string).
    */
-  stepUpAction?(view: VerifiedView, reasons: readonly string[]): { readonly text: string; readonly fields: Readonly<Record<string, unknown>> };
+  stepUpAction?(view: VerifiedView, reasons: readonly string[]): { readonly text: string; readonly fields: Readonly<Record<string, GateActionFieldValue>> };
   /** Who must approve a step-up (default: one, the presenter's linked human). */
   readonly stepUpApprovers?: { readonly required: 1 | 2; readonly from: readonly ApproverSource[] };
   /** Require a device-bound presentation: the challenge says so, and an unbound one is refused. */
@@ -187,6 +206,9 @@ export interface Decision {
   readonly scope?: string;
   /** A `Link` header value to send with the response (monitor's invitation). */
   readonly link?: string;
+  /** Present when a gate-written approval admitted this step-up. Such an allow is single-use: it
+   *  opens no bound-session window and is never reused for a later request. */
+  readonly approval?: { readonly request_id: string };
   /** The request key, device and session facts the decision read (absent when nothing verified). */
   readonly binding?: {
     readonly request_key_thumbprint: string | null;

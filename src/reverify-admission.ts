@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { reverifyAdmission, type AdmissionEntry, type ModeChangeEntry } from './admission.js';
 import { allExamplePolicies } from './examples/index.js';
+import { exampleConfigFromEnv, hardenPolicy, hardeningConfigFromEnv } from './config.js';
 import type { GateKey } from './types.js';
 
 async function main(): Promise<void> {
@@ -15,7 +16,9 @@ async function main(): Promise<void> {
     return;
   }
   const entry = parsed as AdmissionEntry;
-  const result = await reverifyAdmission(entry, publicKey, allExamplePolicies()[entry.record.policy.slug]);
+  // The policies as the service runs them: the same example settings and hardening from the environment.
+  const policy = allExamplePolicies(exampleConfigFromEnv())[entry.record.policy.slug];
+  const result = await reverifyAdmission(entry, publicKey, policy ? hardenPolicy(policy, hardeningConfigFromEnv()) : undefined);
   if (result.verification_matches === false || result.policy_check === 'mismatch') process.exitCode = 2;
   // Compact enough for a terminal; the library returns the complete verified presentation too.
   console.log(JSON.stringify({ ...result, presentation: result.presentation?.valid

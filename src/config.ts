@@ -5,11 +5,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createFileSeenStore, type PresentationSeenStore } from '@provian/agent-sdk';
+import {
+  createDirectoryGateStateStore, createGcsGateStateStore, createGcsSeenStore, metadataServerToken, parseGcsUrl, type GateStateStore,
+} from './state-store.js';
 import { generateGateKey } from './gate.js';
 import type { EnforcementMode, GateKey, GatePolicy } from './types.js';
 import type { ExampleConfig } from './examples/index.js';
 import { isEnforcementMode } from './enforcement.js';
-import { sessionContentStepUp } from './policy.js';
 import { isRecord } from './canonical.js';
 
 export interface GateEnv {
@@ -22,6 +24,9 @@ export interface GateEnv {
   /** What the mission-critical and sensitive-site examples require (unset = the illustrative defaults). */
   readonly examples: ExampleConfig;
   readonly rpcUrl: string | undefined;
+  /** GATE_STATE_URL: `gs://<bucket>/<prefix>` to keep challenges, answers, accepted presentations and
+   *  request nonces in Cloud Storage, shared by every instance. Unset: a directory under dataDir. */
+  readonly stateUrl: string | undefined;
   /** Hardening: modes, device binding, session content, sessions, the standing feed, payment. */
   readonly hardening: HardeningConfig;
 }
@@ -31,8 +36,9 @@ export interface HardeningConfig {
   readonly modes: Readonly<Record<string, EnforcementMode>>;
   /** GATE_REQUIRE_DEVICE_BINDING=`<policy slug>,…` (or `all`). */
   readonly requireDeviceBinding: readonly string[] | 'all';
-  /** GATE_SESSION_CONTENT_STEP_UP=`<policy slug>,…` (or `all`): tainted or unknown session content steps up. */
-  readonly sessionContentStepUp: readonly string[] | 'all';
+  /** GATE_SESSION_CONTENT_OPT_OUT=`<policy slug>,…` (or `all`): policies that do NOT step up on tainted
+   *  or unknown session content. Every other policy does (the default). */
+  readonly sessionContentOptOut: readonly string[] | 'all';
   /** GATE_FEED_URL: the standing feed's CDN base URL. Unset: no feed, so no bound-session windows. */
   readonly feedUrl: string | undefined;
   /** GATE_FEED_MAX_STALENESS_SECONDS (default 900). */
@@ -87,12 +93,15 @@ export function hardeningConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Ha
     }
     payments = parsed as HardeningConfig['payments'];
   }
+  if (env.GATE_SESSION_CONTENT_STEP_UP?.trim()) {
+    throw new Error('GATE_SESSION_CONTENT_STEP_UP is gone: the session-content step-up is the default for every policy; name policies to exempt in GATE_SESSION_CONTENT_OPT_OUT');
+  }
   const facilitatorUrl = env.GATE_X402_FACILITATOR_URL?.trim() || undefined;
   if (Object.keys(payments).length > 0 && !facilitatorUrl) throw new Error('GATE_PAYMENT_REQUIREMENTS_JSON needs GATE_X402_FACILITATOR_URL (a paid resource the gate cannot verify is refused)');
   return {
     modes,
     requireDeviceBinding: slugList(env, 'GATE_REQUIRE_DEVICE_BINDING'),
-    sessionContentStepUp: slugList(env, 'GATE_SESSION_CONTENT_STEP_UP'),
+    sessionContentOptOut: slugList(env, 'GATE_SESSION_CONTENT_OPT_OUT'),
     feedUrl,
     feedMaxStalenessSeconds: positiveInt(env, 'GATE_FEED_MAX_STALENESS_SECONDS', 900),
     feedPollSeconds: positiveInt(env, 'GATE_FEED_POLL_SECONDS', 60),
@@ -102,13 +111,14 @@ export function hardeningConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Ha
   };
 }
 
-/** Apply the hardening settings to a policy (device binding, the session-content step-up rule). */
+/** Apply the hardening settings to a policy (device binding; the session-content opt-out — the
+ *  step-up itself is every policy's default and needs no setting). */
 export function hardenPolicy(policy: GatePolicy, h: HardeningConfig): GatePolicy {
   const named = (list: readonly string[] | 'all'): boolean => list === 'all' || list.includes(policy.slug);
   return {
     ...policy,
     ...(named(h.requireDeviceBinding) ? { requireDeviceBinding: true } : {}),
-    ...(named(h.sessionContentStepUp) ? { stepUp: sessionContentStepUp } : {}),
+    ...(named(h.sessionContentOptOut) ? { sessionContent: 'off' as const } : {}),
   };
 }
 
@@ -144,6 +154,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): GateEnv {
     port,
     examples: exampleConfigFromEnv(env),
     rpcUrl: env.BASE_RPC_URL?.trim() || undefined,
+    stateUrl: stateUrlFromEnv(env),
     hardening: hardeningConfigFromEnv(env),
   };
 }
@@ -181,4 +192,51 @@ export function loadOrCreateKey(dataDir: string, env: NodeJS.ProcessEnv = proces
 /** The multi-process seen-store at `<dataDir>/presentations-seen.json`. */
 export function fileSeenStore(dataDir: string): PresentationSeenStore {
   return createFileSeenStore(path.join(dataDir, 'presentations-seen.json'));
+}
+
+function stateUrlFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  const raw = env.GATE_STATE_URL?.trim();
+  if (!raw) return undefined;
+  if (!parseGcsUrl(raw)) throw new Error('GATE_STATE_URL must be gs://<bucket>/<prefix> (a Cloud Storage bucket every instance can write)');
+  return raw;
+}
+
+/** Everything a gate must share across restarts and instances. */
+export interface GateStores {
+  /** Issued challenges and their answers. */
+  readonly state: GateStateStore;
+  /** Accepted presentation ids (one-shot) and claimed gate actions. */
+  readonly seen: PresentationSeenStore;
+  /** Single-use request-signature nonces. */
+  readonly nonces: PresentationSeenStore;
+  /** Where they live, for the startup log. */
+  readonly where: string;
+}
+
+/**
+ * The stores the service uses. With `stateUrl` (`gs://<bucket>/<prefix>`): Cloud Storage, through the
+ * JSON API with the instance service account's token from the metadata server — every instance of a
+ * multi-instance deployment shares them. Otherwise files under `dataDir` (`state/`,
+ * `presentations-seen.json`, `request-nonces.json`), safe for several processes on one host or a
+ * shared POSIX volume.
+ */
+export function gateStores(dataDir: string, stateUrl: string | undefined, fetchFn: typeof fetch = fetch): GateStores {
+  if (stateUrl !== undefined) {
+    const loc = parseGcsUrl(stateUrl);
+    if (!loc) throw new Error('GATE_STATE_URL must be gs://<bucket>/<prefix>');
+    const accessToken = metadataServerToken(fetchFn);
+    const gcs = { ...loc, accessToken, fetchFn };
+    return {
+      state: createGcsGateStateStore(gcs),
+      seen: createGcsSeenStore({ ...gcs, kind: 'presentations-seen' }),
+      nonces: createGcsSeenStore({ ...gcs, kind: 'request-nonces' }),
+      where: `gs://${loc.bucket}/${loc.prefix}`,
+    };
+  }
+  return {
+    state: createDirectoryGateStateStore(path.join(dataDir, 'state')),
+    seen: fileSeenStore(dataDir),
+    nonces: createFileSeenStore(path.join(dataDir, 'request-nonces.json')),
+    where: dataDir,
+  };
 }
