@@ -273,7 +273,7 @@ async function feedRevocation(ctx: Ctx, policy: GatePolicy): Promise<CapabilityE
   await scenario('adverse-event', 'The feed reports an adverse event: the next request presents afresh and the policy runs again', { kind: 'adverse_event', handle: illustrativeHandle(est.id, 2) }, { key_epoch: 2 });
   // A stale feed: the head stops advancing.
   const c = client(gate, policy, nonces, `${policy.slug}/stale`);
-  const opened = await c.present(ctx, est, `${policy.slug}/stale`, { key_epoch: 2 });
+  const opened = await c.present(ctx, est, `${policy.slug}/stale`, { key_epoch: 3 });
   feed.publish(ILLUSTRATIVE_NOW - 3600);
   const poll = await sub.poll();
   cases.push(httpCase('stale-feed', 'The feed head is an hour old: every window is suspended', await c.authorize(c.signed()), { feed: poll.status, window_opened_before: opened.result.outcome === 'admit' && opened.result.window !== null }));

@@ -59,7 +59,17 @@ export interface StoredAnswer {
   readonly forget_after: number;
 }
 
+/** The newest record per signed-request key or standing-feed invalidation key. */
+export interface SessionRecord {
+  readonly version: number;
+  readonly forget_after: number;
+  readonly value: unknown;
+}
+
 export interface GateStateStore {
+  getSessionRecord(key: string, nowSeconds: number): Promise<SessionRecord | null>;
+  /** Advance a record only if this version is newer. An equal version is idempotent. */
+  putSessionRecord(key: string, record: SessionRecord): Promise<void>;
   /** Record an issued challenge. A nonce already held is refused (throws): never overwritten. */
   putChallenge(nonce: string, record: StoredChallenge, nowSeconds: number): Promise<void>;
   /** The live challenge for a nonce, or null (never issued, or forgotten). */
@@ -105,17 +115,35 @@ function asStoredAnswer(raw: unknown, nonce: string): StoredAnswer {
   return { v: 1, nonce, token_sha256: raw.token_sha256, policy_sha256: raw.policy_sha256, decision: raw.decision as unknown as Decision, answered_at: raw.answered_at, forget_after: raw.forget_after };
 }
 
+function asSessionRecord(raw: unknown): SessionRecord {
+  if (!isRecord(raw) || typeof raw.version !== 'number' || !Number.isSafeInteger(raw.version) ||
+      typeof raw.forget_after !== 'number' || !Number.isSafeInteger(raw.forget_after) || !('value' in raw)) {
+    throw new GateStateError('a stored session record is malformed');
+  }
+  return { version: raw.version, forget_after: raw.forget_after, value: raw.value };
+}
+
 // ── One process ──────────────────────────────────────────────────────────────
 
 /** In memory: one process. A restart forgets everything (use a directory or Cloud Storage store). */
 export function createMemoryGateStateStore(): GateStateStore {
   const challenges = new Map<string, StoredChallenge>();
   const answers = new Map<string, StoredAnswer>();
+  const sessions = new Map<string, SessionRecord>();
   const prune = (now: number): void => {
     for (const [k, c] of challenges) if (now > c.forget_after) challenges.delete(k);
     for (const [k, a] of answers) if (now > a.forget_after) answers.delete(k);
+    for (const [k, v] of sessions) if (now > v.forget_after) sessions.delete(k);
   };
   return {
+    async getSessionRecord(key, now) {
+      prune(now);
+      return structuredClone(sessions.get(key) ?? null);
+    },
+    async putSessionRecord(key, record) {
+      const current = sessions.get(key);
+      if (!current || current.version < record.version) sessions.set(key, structuredClone(record));
+    },
     async putChallenge(nonce, record, now) {
       prune(now);
       if (challenges.has(nonce)) throw new GateStateError('challenge nonce collision');
@@ -154,10 +182,11 @@ export function createDirectoryGateStateStore(directory: string): GateStateStore
   const root = path.resolve(directory);
   const challengesDir = path.join(root, 'challenges');
   const answersDir = path.join(root, 'answers');
+  const sessionsDir = path.join(root, 'sessions');
   let ready: Promise<void> | null = null;
   let lastSweep = 0;
   const ensure = (): Promise<void> => (ready ??= (async () => {
-    for (const d of [root, challengesDir, answersDir]) await fs.mkdir(d, { recursive: true, mode: 0o700 });
+    for (const d of [root, challengesDir, answersDir, sessionsDir]) await fs.mkdir(d, { recursive: true, mode: 0o700 });
   })().catch((err: unknown) => { ready = null; throw err; }));
 
   /** Publish `value` at `target` only if nothing is there: written whole, then linked into place. */
@@ -189,8 +218,10 @@ export function createDirectoryGateStateStore(directory: string): GateStateStore
   const sweep = async (now: number): Promise<void> => {
     if (now - lastSweep < SWEEP_EVERY_SECONDS) return;
     lastSweep = now;
-    for (const dir of [challengesDir, answersDir]) {
-      for (const name of await fs.readdir(dir)) {
+    const sessionKeys = await fs.readdir(sessionsDir);
+    for (const dir of [challengesDir, answersDir, ...sessionKeys.map((key) => path.join(sessionsDir, key))]) {
+      const names = await fs.readdir(dir).catch(() => []);
+      for (const name of names) {
         if (!name.endsWith('.json')) continue;
         const file = path.join(dir, name);
         try {
@@ -206,7 +237,31 @@ export function createDirectoryGateStateStore(directory: string): GateStateStore
       throw new GateStateError(`${what}: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
+  const sessionDir = (key: string): string => path.join(sessionsDir, recordName(key));
   return {
+    getSessionRecord: (key, now) => wrap('read session', async () => {
+      const dir = sessionDir(key);
+      let names: string[];
+      try { names = await fs.readdir(dir); } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw err;
+      }
+      // Version files are immutable. Two writers can publish in either order without an older
+      // value replacing a newer one. A concurrent sweep can only remove expired versions.
+      const newest = names.filter((name) => /^\d{16}\.json$/.test(name)).sort().at(-1);
+      if (!newest) return null;
+      const raw = await read(path.join(dir, newest));
+      if (raw === null) return null;
+      const record = asSessionRecord(raw);
+      return now > record.forget_after ? null : record;
+    }),
+    putSessionRecord: (key, record) => wrap('write session', async () => {
+      const dir = sessionDir(key);
+      await ensure();
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      const name = String(record.version).padStart(16, '0');
+      await publishExclusive(path.join(dir, `${name}.json`), record);
+    }),
     putChallenge: (nonce, record, now) => wrap('issue', async () => {
       await ensure();
       await sweep(now).catch(() => undefined);
@@ -323,9 +378,7 @@ class GcsObjects {
     const res = await this.call(`${base}?alt=media`, { method: 'GET' });
     if (res.status === 404) { await res.arrayBuffer().catch(() => undefined); return null; }
     if (!res.ok) { await res.arrayBuffer().catch(() => undefined); throw new GateStateError(`cloud storage read answered ${res.status}`); }
-    const text = await res.text();
-    let body: unknown;
-    try { body = JSON.parse(text) as unknown; } catch { throw new GateStateError('a stored object is not JSON'); }
+    let body: unknown = await res.json().catch(() => { throw new GateStateError('a stored object is not JSON'); });
     let generation = res.headers.get('x-goog-generation');
     if (generation === null) {
       const meta = await this.call(base, { method: 'GET' });
@@ -333,16 +386,36 @@ class GcsObjects {
       if (meta.status === 404) return null;
       if (!isRecord(m) || typeof m.generation !== 'string') throw new GateStateError('cloud storage object generation unreadable');
       generation = m.generation;
+      // A concurrent writer can change the object between the media and metadata reads.
+      // Pair this generation only with media read from that generation.
+      const pinned = await this.call(`${base}?alt=media&generation=${encodeURIComponent(generation)}`, { method: 'GET' });
+      if (!pinned.ok) throw new GateStateError('cloud storage object changed while it was read');
+      body = await pinned.json().catch(() => { throw new GateStateError('a stored object is not JSON'); });
     }
     return { body, generation };
   }
 }
 
-/** The gate's state in Cloud Storage: `<prefix>/challenges/…` and `<prefix>/answers/…`. Add a bucket
- *  lifecycle rule (for example, delete after 2 days) to remove old records; reads ignore expired ones. */
+/** The gate's state in Cloud Storage. A lifecycle rule can clean the challenge, answer and nonce
+ *  prefixes. Retain the sessions prefix, which also holds the feed checkpoint required on restart. */
 export function createGcsGateStateStore(o: GcsOptions): GateStateStore {
   const objects = new GcsObjects(o);
   return {
+    async getSessionRecord(key, now) {
+      const r = await objects.read(objects.name('sessions', recordName(key)));
+      if (!r) return null;
+      const record = asSessionRecord(r.body);
+      return now > record.forget_after ? null : record;
+    },
+    async putSessionRecord(key, record) {
+      const name = objects.name('sessions', recordName(key));
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const current = await objects.read(name);
+        if (current && asSessionRecord(current.body).version >= record.version) return;
+        if (await objects.writeIf(name, record, current?.generation ?? '0')) return;
+      }
+      throw new GateStateError('session update did not converge');
+    },
     async putChallenge(nonce, record) {
       if (!(await objects.writeIf(objects.name('challenges', recordName(nonce)), record, '0'))) throw new GateStateError('challenge nonce collision');
     },

@@ -28,6 +28,8 @@ import { DOMAIN, fakeRelayFetch, forgeReputationToken, makeIssuer, makePresenter
 import { establishedPresenter, ILLUSTRATIVE_NOW as NOW } from '../illustrative/presenters.js';
 import type { Decision, GateKey } from '../types.js';
 import { FakeGcs } from './gcs-fake.js';
+import { authorizeRequest } from '../challenge-response.js';
+import { generateRequestKey, signRequest, type SignedRequest } from '../http-signature.js';
 
 const policy = counterpartyOnboarding;
 const GOOD = { ...establishedPresenter().facts };
@@ -406,6 +408,41 @@ test('Cloud Storage seen-store: the first claim wins, a live claim refuses, an e
   await assert.rejects(stranger.claim('nonce-3', 10, 1), GateStateError);
   fake.failWrites = 500;
   await assert.rejects(store.claim('nonce-4', 10, 1), GateStateError);
+});
+
+test('directory and Cloud Storage share an allowed window and its feed invalidation across gate instances', async () => {
+  for (const backend of [directoryBackend(), gcsBackend()]) {
+    const w = world();
+    const first = await gateOver(w, backend);
+    const second = await gateOver(w, backend);
+    const isolated = await gateOver(w, memoryBackend());
+    for (const g of [first, second, isolated]) g.sessions.setFeedHealth({ state: 'fresh', head_generated_at: NOW });
+    const key = generateRequestKey();
+    const envelope = await first.issueChallenge(policy);
+    const handle = 'handle_shared_session_proof';
+    const token = forgeReputationToken({ issuer: w.issuer, presenter: makePresenter(), nowSeconds: NOW, facts: GOOD,
+      challenge: { audience: envelope.audience, challenge: envelope.challenge, expiresAt: envelope.expiresAt as number,
+        predicates: envelope.predicates ?? [], requester: { type: 'domain', id: DOMAIN } },
+      extraPayload: { session_content: 'clean', request_key_thumbprint: key.thumbprint, standing_handle: handle } });
+    const signed = (headers: Record<string, string> = {}): SignedRequest => {
+      const req = { method: 'GET', authority: DOMAIN, path: '/gates/counterparty-onboarding/resource', headers };
+      return { ...req, headers: signRequest(req, { privateKey: key.privateKey, keyid: key.thumbprint, created: NOW }) };
+    };
+    const opts = { nonceStore: createMemorySeenStore() };
+    const opened = await authorizeRequest(first, policy, signed({
+      'Provian-Presentation': token, 'Provian-Request-Key': Buffer.from(JSON.stringify(key.publicJwk)).toString('base64url'),
+    }), opts);
+    assert.ok(opened.outcome === 'admit' && opened.window, JSON.stringify(opened));
+    const shared = await authorizeRequest(second, policy, signed(), opts);
+    assert.ok(shared.outcome === 'admit' && shared.via === 'window', backend.name);
+    const separate = await authorizeRequest(isolated, policy, signed(), opts);
+    assert.ok(separate.outcome === 'respond' && separate.reason === 'session_none', backend.name);
+    await first.sessions.apply({ kind: 'adverse_outcome', handle, seq: 1 }, NOW);
+    const ended = await authorizeRequest(second, policy, signed(), opts);
+    assert.ok(ended.outcome === 'respond' && ended.reason === 'session_rerun_required', backend.name);
+    const prior = await first.recordedDecision(policy, token);
+    assert.equal(prior?.decision, 'allow', backend.name);
+  }
 });
 
 test('GATE_STATE_URL selects Cloud Storage for every shared store; RED: anything but gs:// is refused', async () => {

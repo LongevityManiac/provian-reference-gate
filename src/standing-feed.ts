@@ -37,6 +37,7 @@ import type { PresentationJwk } from '@provian/agent-sdk';
 import { isRecord, sha256Tagged, SHA256_TAGGED_RE } from './canonical.js';
 import { verifyProvianJws } from './provian-jws.js';
 import type { SessionRegistry } from './sessions.js';
+import { GateStateError, type GateStateStore } from './state-store.js';
 
 export const STANDING_FEED_TYP = 'provian-standing-feed+jwt';
 export const FEED_HEAD_PATH = 'feed/v1/head.json';
@@ -81,13 +82,29 @@ export interface FeedCursor {
 }
 
 export interface FeedCursorStore {
-  load(): FeedCursor | null;
-  save(cursor: FeedCursor): void;
+  load(): FeedCursor | null | Promise<FeedCursor | null>;
+  save(cursor: FeedCursor): void | Promise<void>;
 }
 
 export function createMemoryFeedCursorStore(initial: FeedCursor | null = null): FeedCursorStore {
   let c = initial;
   return { load: () => c, save: (n) => { c = n; } };
+}
+
+/** Keep the feed checkpoint beside shared windows. Never advance it before applying its entries. */
+export function createSharedFeedCursorStore(state: GateStateStore, feedUrl: string): FeedCursorStore {
+  const key = JSON.stringify(['feed-cursor', new URL(feedUrl).href.replace(/\/+$/, '')]);
+  return {
+    async load() {
+      const record = await state.getSessionRecord(key, 0);
+      if (!record) return null;
+      if (!isCursor(record.value)) throw new GateStateError('the shared feed checkpoint is malformed');
+      return record.value;
+    },
+    async save(cursor) {
+      await state.putSessionRecord(key, { version: cursor.seq, forget_after: Number.MAX_SAFE_INTEGER, value: cursor });
+    },
+  };
 }
 
 /** The cursor as one JSON file, written atomically (temp file + rename). A corrupt file throws. */
@@ -134,7 +151,7 @@ function parseSegment(p: Record<string, unknown>): FeedSegment | null {
   for (const e of p.entries as unknown[]) {
     if (!isRecord(e) || !Number.isInteger(e.seq) || typeof e.handle !== 'string' || e.handle.length === 0 || typeof e.kind !== 'string' ||
       (e.device_ref !== undefined && typeof e.device_ref !== 'string') || typeof e.prev !== 'string' || !SHA256_TAGGED_RE.test(e.prev) ||
-      (typeof e.at !== 'string' && typeof e.at !== 'number')) return null;
+      feedTimeSeconds(e.at) === null) return null;
   }
   return p as unknown as FeedSegment;
 }
@@ -218,7 +235,7 @@ export class StandingFeedSubscriber {
       const generatedAt = feedTimeSeconds(head.generated_at) as number;
       if (generatedAt > now + FUTURE_SKEW_SECONDS) throw new FeedIntegrityError('feed_head_from_future');
 
-      let cursor = this.o.cursorStore.load();
+      let cursor = await this.o.cursorStore.load();
       if (cursor && head.latest_seq < cursor.seq) throw new FeedIntegrityError('feed_rollback');
 
       if (!cursor) {
@@ -235,9 +252,9 @@ export class StandingFeedSubscriber {
           lastSeq = e.seq;
         }
         if (seg.entries.length > 0 && lastSeq !== head.latest_seq) throw new FeedIntegrityError('feed_head_seq_mismatch');
-        for (const e of seg.entries) { this.o.registry.apply(e, now); applied++; }
+        for (const e of seg.entries) { await this.o.registry.apply(e, this.now()); applied++; }
         cursor = { seq: lastSeq, segment: seg.segment, entry_hash: lastHash, segment_prev: seg.prev_segment_sha256 };
-        this.o.cursorStore.save(cursor);
+        await this.o.cursorStore.save(cursor);
       }
 
       let segNo = cursor.segment;
@@ -268,7 +285,7 @@ export class StandingFeedSubscriber {
         if (segLast === head.latest_seq && (seg.segment !== head.latest_segment || sha256Tagged(seg) !== head.segment_sha256)) {
           throw new FeedIntegrityError('feed_head_segment_mismatch');
         }
-        for (const e of fresh) { this.o.registry.apply(e, now); applied++; }
+        for (const e of fresh) { await this.o.registry.apply(e, this.now()); applied++; }
         cursor = { seq: lastSeq, segment: seg.segment, entry_hash: lastHash, segment_prev: seg.prev_segment_sha256 };
         if (lastSeq < head.latest_seq) {
           if (segLast !== lastSeq) throw new FeedIntegrityError('feed_seq_gap');
@@ -279,11 +296,11 @@ export class StandingFeedSubscriber {
           segNo = nextNo;
           cursor = { ...cursor, segment: nextNo, segment_prev: expectPrev };
         }
-        this.o.cursorStore.save(cursor);
+        await this.o.cursorStore.save(cursor);
       }
 
       this.lastHeadAt = generatedAt;
-      if (now - generatedAt > this.o.maxStalenessSeconds) {
+      if (this.now() - generatedAt > this.o.maxStalenessSeconds) {
         this.o.registry.setFeedHealth({ state: 'stale', reason: 'feed_head_stale' });
         return { status: 'stale', reason: 'feed_head_stale', applied };
       }
@@ -291,7 +308,7 @@ export class StandingFeedSubscriber {
       return { status: 'fresh', applied, cursor };
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'feed_error';
-      if (err instanceof FeedIntegrityError) {
+      if (err instanceof FeedIntegrityError || err instanceof GateStateError) {
         this.o.registry.setFeedHealth({ state: 'broken', reason });
         return { status: 'broken', reason, applied };
       }

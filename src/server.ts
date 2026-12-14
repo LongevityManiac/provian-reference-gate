@@ -24,7 +24,7 @@ import { allExamplePolicies } from './examples/index.js';
 import { gateStores, hardenPolicy, loadOrCreateKey, readEnv } from './config.js';
 import type { GatePolicy } from './types.js';
 import { SessionRegistry } from './sessions.js';
-import { StandingFeedSubscriber, createFileFeedCursorStore } from './standing-feed.js';
+import { StandingFeedSubscriber, createSharedFeedCursorStore } from './standing-feed.js';
 import { x402FacilitatorVerifier, type PaymentConfig } from './challenge-response.js';
 import { createGateService } from './service.js';
 
@@ -34,7 +34,7 @@ export async function main(): Promise<void> {
   const h = env.hardening;
   const stores = gateStores(env.dataDir, env.stateUrl);
   // Bound-session windows need the standing feed; without one, every request presents afresh.
-  const sessions = new SessionRegistry({ ttlSeconds: h.sessionTtlSeconds, requireFeed: true });
+  const sessions = new SessionRegistry({ ttlSeconds: h.sessionTtlSeconds, requireFeed: true, maxHeadAgeSeconds: h.feedMaxStalenessSeconds, stateStore: stores.state });
   const gate = await Gate.create({
     sessions,
     modes: h.modes,
@@ -58,7 +58,7 @@ export async function main(): Promise<void> {
   if (h.feedUrl) {
     const feed = new StandingFeedSubscriber({
       baseUrl: h.feedUrl, jwks: () => gate.presentationKeys(), registry: sessions,
-      cursorStore: createFileFeedCursorStore(path.join(env.dataDir, 'standing-feed-cursor.json')),
+      cursorStore: createSharedFeedCursorStore(stores.state, h.feedUrl),
       maxStalenessSeconds: h.feedMaxStalenessSeconds,
     });
     feed.start(h.feedPollSeconds, (r) => { if (r.status !== 'fresh') console.warn(`[reference-gate] standing feed ${r.status}: ${r.reason}`); });

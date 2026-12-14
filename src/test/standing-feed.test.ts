@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createDirectoryGateStateStore } from '../state-store.js';
 import { SessionRegistry } from '../sessions.js';
-import { StandingFeedSubscriber, createFileFeedCursorStore, createMemoryFeedCursorStore, FEED_HEAD_PATH, feedSegmentPath } from '../standing-feed.js';
+import { StandingFeedSubscriber, createFileFeedCursorStore, createMemoryFeedCursorStore, createSharedFeedCursorStore, FEED_HEAD_PATH, feedSegmentPath } from '../standing-feed.js';
 import { FeedFixture, FEED_GENESIS_PREV, signedSegment } from '../illustrative/feed-fixture.js';
 import { makeIssuer } from '../illustrative/forge.js';
 import { generateRequestKey } from '../http-signature.js';
@@ -21,9 +22,9 @@ after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 const H = (n: number): string => `handle_${String(n).padStart(12, '0')}`;
 const D = (n: number): string => `device_${String(n).padStart(12, '0')}`;
 
-function windowFor(reg: SessionRegistry, handle: string, device: string | null, policy = 'p'): string {
+async function windowFor(reg: SessionRegistry, handle: string, device: string | null, policy = 'p'): Promise<string> {
   const k = generateRequestKey();
-  reg.open({ thumbprint: k.thumbprint, jwk: k.publicJwk, presentation_id: `pres_${handle}_${policy}`, handle, device_ref: device, policy }, NOW);
+  await reg.open({ thumbprint: k.thumbprint, jwk: k.publicJwk, presentation_id: `pres_${handle}_${policy}`, handle, device_ref: device, policy }, NOW);
   return k.thumbprint;
 }
 
@@ -45,27 +46,27 @@ test('windows stay suspended until a head verifies; then rotation, revocation an
   assert.equal((await s.sub.poll()).status, 'fresh');
   assert.equal(s.registry.windowsBlockedBy(), null);
 
-  const rotated = windowFor(s.registry, H(1), D(1));
-  const revoked = windowFor(s.registry, H(2), D(2));
-  const adverse = windowFor(s.registry, H(3), D(3));
-  const untouched = windowFor(s.registry, H(4), D(4));
-  const withdrawn = windowFor(s.registry, H(5), D(5));
+  const rotated = await windowFor(s.registry, H(1), D(1));
+  const revoked = await windowFor(s.registry, H(2), D(2));
+  const adverse = await windowFor(s.registry, H(3), D(3));
+  const untouched = await windowFor(s.registry, H(4), D(4));
+  const withdrawn = await windowFor(s.registry, H(5), D(5));
   s.feed.append([{ kind: 'key_rotated', handle: H(1) }, { kind: 'device_revoked', handle: H(2), device_ref: D(2) }]);
   s.feed.append([{ kind: 'adverse_outcome', handle: H(3) }, { kind: 'outcome_withdrawn', handle: H(5) }], { newSegment: true });
   const r = await s.sub.poll();
   assert.equal(r.status, 'fresh', JSON.stringify(r));
   assert.equal(r.applied, 4);
   // A withdrawn outcome re-runs the policy on the current record; the handle is not refused.
-  assert.deepEqual(s.registry.find(withdrawn, 'p', NOW), { ok: false, reason: 'session_rerun_required' });
-  assert.deepEqual(s.registry.refusalsFor(H(5), D(5), NOW), []);
-  assert.deepEqual(s.registry.find(rotated, 'p', NOW), { ok: false, reason: 'session_none' });
-  assert.deepEqual(s.registry.find(revoked, 'p', NOW), { ok: false, reason: 'session_none' });
-  assert.deepEqual(s.registry.find(adverse, 'p', NOW), { ok: false, reason: 'session_rerun_required' });
-  assert.equal(s.registry.find(untouched, 'p', NOW).ok, true);
+  assert.deepEqual(await s.registry.find(withdrawn, 'p', NOW), { ok: false, reason: 'session_rerun_required' });
+  assert.deepEqual(await s.registry.refusalsFor(H(5), D(5), NOW), []);
+  assert.deepEqual(await s.registry.find(rotated, 'p', NOW), { ok: false, reason: 'session_none' });
+  assert.deepEqual(await s.registry.find(revoked, 'p', NOW), { ok: false, reason: 'session_none' });
+  assert.deepEqual(await s.registry.find(adverse, 'p', NOW), { ok: false, reason: 'session_rerun_required' });
+  assert.equal((await s.registry.find(untouched, 'p', NOW)).ok, true);
   // A fresh presentation carrying the rotated handle or revoked device is refused by name.
-  assert.deepEqual(s.registry.refusalsFor(H(1), null, NOW), ['standing_handle_rotated']);
-  assert.deepEqual(s.registry.refusalsFor(H(9), D(2), NOW), ['device_revoked']);
-  assert.deepEqual(s.registry.refusalsFor(H(4), D(4), NOW), []);
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), ['standing_handle_rotated']);
+  assert.deepEqual(await s.registry.refusalsFor(H(9), D(2), NOW), ['device_revoked']);
+  assert.deepEqual(await s.registry.refusalsFor(H(4), D(4), NOW), []);
   // Nothing new: nothing applied again.
   assert.equal((await s.sub.poll()).applied, 0);
 });
@@ -88,8 +89,35 @@ test('the cursor persists: a restarted subscriber applies only what is new', asy
   const r = await b.sub.poll();
   assert.equal(r.status, 'fresh');
   assert.equal(r.applied, 2);
-  assert.deepEqual(b.registry.refusalsFor(H(1), null, NOW), []);
-  assert.deepEqual(b.registry.refusalsFor(H(2), null, NOW), ['standing_handle_rotated']);
+  assert.deepEqual(await b.registry.refusalsFor(H(1), null, NOW), []);
+  assert.deepEqual(await b.registry.refusalsFor(H(2), null, NOW), ['standing_handle_rotated']);
+});
+
+test('a cold subscriber reads every intervening segment before reusing shared windows', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'shared-feed-')); dirs.push(dir);
+  const issuer = makeIssuer();
+  const feed = new FeedFixture(issuer, NOW);
+  const make = (sharedCheckpoint: boolean) => {
+    const state = createDirectoryGateStateStore(dir);
+    const registry = new SessionRegistry({ stateStore: state });
+    const cursorStore = sharedCheckpoint ? createSharedFeedCursorStore(state, feed.baseUrl) : createMemoryFeedCursorStore();
+    const sub = new StandingFeedSubscriber({ baseUrl: feed.baseUrl, jwks: () => issuer.jwks,
+      registry, cursorStore, maxStalenessSeconds: 600, fetchFn: feed.fetch(), nowSeconds: () => NOW });
+    return { registry, sub };
+  };
+  const first = make(true);
+  await first.sub.poll();
+  const window = await windowFor(first.registry, H(1), D(1));
+  assert.equal((await first.registry.find(window, 'p', NOW)).ok, true);
+  feed.append([{ kind: 'device_revoked', handle: H(1), device_ref: D(1) }], { at: NOW - 100_000 });
+  feed.append([{ kind: 'adverse_outcome', handle: H(2) }], { newSegment: true });
+  // An empty checkpoint sees only the latest segment and misses the earlier revocation.
+  const isolated = make(false);
+  assert.equal((await isolated.sub.poll()).applied, 1);
+  assert.equal((await isolated.registry.find(window, 'p', NOW)).ok, true);
+  const cold = make(true);
+  assert.equal((await cold.sub.poll()).applied, 2);
+  assert.deepEqual(await cold.registry.find(window, 'p', NOW), { ok: false, reason: 'session_none' });
 });
 
 test('RED — integrity failures break the feed and suspend every window at once', async () => {
@@ -122,14 +150,14 @@ test('RED — integrity failures break the feed and suspend every window at once
   for (const [reason, tamper] of cases) {
     const s = setup();
     assert.equal((await s.sub.poll()).status, 'fresh');
-    const w = windowFor(s.registry, H(7), null);
+    const w = await windowFor(s.registry, H(7), null);
     s.feed.append([{ kind: 'adverse_event', handle: H(1) }, { kind: 'adverse_event', handle: H(2) }]);
     s.feed.append([{ kind: 'adverse_event', handle: H(3) }], { newSegment: true });
     tamper(s);
     const r = await s.sub.poll();
     assert.equal(r.status, 'broken', `${reason}: ${JSON.stringify(r)}`);
     assert.equal((r as { reason: string }).reason, reason);
-    assert.deepEqual(s.registry.find(w, 'p', NOW), { ok: false, reason: 'session_feed_broken' }, reason);
+    assert.deepEqual(await s.registry.find(w, 'p', NOW), { ok: false, reason: 'session_feed_broken' }, reason);
   }
 });
 
@@ -173,23 +201,23 @@ test('staleness: an old head suspends windows; an unreachable CDN suspends them 
   let now = NOW;
   const s = setup({ now: () => now, staleness: 600 });
   assert.equal((await s.sub.poll()).status, 'fresh');
-  const w = windowFor(s.registry, H(1), null);
+  const w = await windowFor(s.registry, H(1), null);
   // The CDN goes away: still fresh while the last verified head is young enough.
   s.feed.files.delete(FEED_HEAD_PATH);
   now = NOW + 300;
   assert.equal((await s.sub.poll()).status, 'stale');
-  assert.equal(s.registry.find(w, 'p', now).ok, true);
+  assert.equal((await s.registry.find(w, 'p', now)).ok, true);
   // RED: past the staleness bound, windows are suspended (fresh presentations only).
   now = NOW + 601;
   await s.sub.poll();
-  assert.deepEqual(s.registry.find(w, 'p', now), { ok: false, reason: 'session_feed_stale' });
+  assert.deepEqual(await s.registry.find(w, 'p', now), { ok: false, reason: 'session_feed_stale' });
   // The CDN serves a head again, but an old one: still stale.
   s.feed.publish(NOW);
   assert.deepEqual(await s.sub.poll(), { status: 'stale', reason: 'feed_head_stale', applied: 0 });
   // A fresh head restores the windows.
   s.feed.publish(now);
   assert.equal((await s.sub.poll()).status, 'fresh');
-  assert.equal(s.registry.find(w, 'p', now).ok, true);
+  assert.equal((await s.registry.find(w, 'p', now)).ok, true);
 });
 
 test('the base URL must be https (http only on localhost)', () => {

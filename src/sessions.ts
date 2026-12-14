@@ -1,21 +1,13 @@
 /**
- * BOUND SESSIONS — after one presentation, later requests need only a valid request signature.
- *
- * When the gate allows a request-bound presentation it opens a WINDOW keyed by the request key's
- * thumbprint (and the policy it was decided under):
- *
- *   { thumbprint, jwk, presentation_id, handle, device_ref, policy, opened_at, expires_at }
- *
- * A later request is admitted when it is signed by that key (fresh nonce), the window is live, and
- * the standing feed has not invalidated it. There is no session id: holding a window means holding
- * the request key. A window ends when it expires, when the feed reports the presenter's key rotated
- * (by handle) or the device revoked (by device_ref), or when an adverse event marks the handle for
- * a policy re-run (the next request is challenged for a fresh presentation). While the feed is
- * stale or broken every window is suspended: fresh presentations only.
- *
- * A presentation that carries no standing handle opens no window — the feed could never end it.
+ * After a request-bound allow, the request key can open a short window scoped to the gate's
+ * policy. Each subsequent request still needs a valid signature and a fresh nonce. Windows and
+ * feed invalidations live in the same store as decisions. Feed freshness is checked per instance.
  */
-import type { Ed25519PublicJwk } from './http-signature.js';
+import { parseEd25519PublicJwk, type Ed25519PublicJwk } from './http-signature.js';
+import { isRecord } from './canonical.js';
+import { createMemoryGateStateStore, GateStateError, type GateStateStore } from './state-store.js';
+
+const EXPIRED_WINDOW_RETENTION_SECONDS = 60;
 
 export interface SessionWindow {
   readonly thumbprint: string;
@@ -43,9 +35,11 @@ export interface SessionRegistryOptions {
   readonly ttlSeconds?: number;
   /** Windows open only while a standing feed is attached and fresh. Default true. */
   readonly requireFeed?: boolean;
-  /** How long ended handles and revoked device refs are remembered, to refuse fresh presentations
-   *  issued before the event. Default 1 day. */
+  readonly maxHeadAgeSeconds?: number;
+  /** How long ended handles and revoked device refs are remembered. Default one day. */
   readonly memorySeconds?: number;
+  /** Share the same store as the gate's decisions. The default is in memory. */
+  readonly stateStore?: GateStateStore;
 }
 
 export type FeedEventKind = 'key_rotated' | 'device_revoked' | 'adverse_event' | 'adverse_outcome' | 'outcome_withdrawn';
@@ -54,10 +48,8 @@ export class SessionRegistry {
   readonly ttlSeconds: number;
   readonly requireFeed: boolean;
   private readonly memorySeconds: number;
-  private readonly windows = new Map<string, SessionWindow>();
-  private readonly rerun = new Set<string>();
-  private readonly rotatedHandles = new Map<string, number>();
-  private readonly revokedDevices = new Map<string, number>();
+  private readonly maxHeadAgeSeconds: number;
+  private readonly store: GateStateStore;
   private health: FeedHealth = { state: 'none' };
 
   constructor(o: SessionRegistryOptions = {}) {
@@ -65,120 +57,98 @@ export class SessionRegistry {
     if (!Number.isInteger(ttl) || ttl <= 0 || ttl > 86_400) throw new Error('session ttlSeconds must be 1..86400');
     this.ttlSeconds = ttl;
     this.requireFeed = o.requireFeed !== false;
-    this.memorySeconds = o.memorySeconds ?? 86_400;
+    this.maxHeadAgeSeconds = o.maxHeadAgeSeconds ?? Infinity;
+    this.memorySeconds = Math.max(o.memorySeconds ?? 86_400, ttl);
+    this.store = o.stateStore ?? createMemoryGateStateStore();
   }
-
-  private static key(thumbprint: string, policy: string): string { return `${thumbprint}|${policy}`; }
 
   feedHealth(): FeedHealth { return this.health; }
   setFeedHealth(h: FeedHealth): void { this.health = h; }
 
   /** Whether a window may be opened or used right now; null when it may. */
-  windowsBlockedBy(): WindowRefusal | null {
+  windowsBlockedBy(nowSeconds?: number): WindowRefusal | null {
     switch (this.health.state) {
-      case 'fresh': return null;
+      case 'fresh': return nowSeconds !== undefined && nowSeconds - this.health.head_generated_at > this.maxHeadAgeSeconds
+        ? 'session_feed_stale' : null;
       case 'stale': return 'session_feed_stale';
       case 'broken': return 'session_feed_broken';
       case 'none': return this.requireFeed ? 'session_feed_absent' : null;
     }
   }
 
-  /** Open a window after an allowed request-bound presentation. Returns null (and opens nothing)
-   *  when windows are blocked or the presentation carries no standing handle. */
-  open(w: Omit<SessionWindow, 'opened_at' | 'expires_at'>, nowSeconds: number): SessionWindow | null {
-    if (this.windowsBlockedBy() !== null || !w.handle) return null;
-    this.prune(nowSeconds);
-    const window: SessionWindow = { ...w, opened_at: nowSeconds, expires_at: nowSeconds + this.ttlSeconds };
-    this.windows.set(SessionRegistry.key(w.thumbprint, w.policy), window);
-    return window;
+  private static key(thumbprint: string, policy: string, policyFingerprint: string): string {
+    return JSON.stringify(['window', thumbprint, policy, policyFingerprint]);
   }
 
-  /** The live window for (thumbprint, policy), or why there is none. */
-  find(thumbprint: string, policy: string, nowSeconds: number): { ok: true; window: SessionWindow } | { ok: false; reason: WindowRefusal } {
-    const k = SessionRegistry.key(thumbprint, policy);
-    const w = this.windows.get(k);
-    if (!w) return { ok: false, reason: 'session_none' };
-    if (nowSeconds >= w.expires_at) { this.windows.delete(k); return { ok: false, reason: 'session_expired' }; }
-    if (this.rerun.has(w.handle)) { this.windows.delete(k); this.forgetRerunIfDone(w.handle); return { ok: false, reason: 'session_rerun_required' }; }
-    const blocked = this.windowsBlockedBy();
-    if (blocked) return { ok: false, reason: blocked };
-    return { ok: true, window: w };
+  /** Open at the decision time so retrying a decided presentation never extends its window. */
+  async open(
+    w: Omit<SessionWindow, 'opened_at' | 'expires_at'>,
+    now: number,
+    { policyFingerprint = '', decidedAt = now }: { policyFingerprint?: string; decidedAt?: number } = {},
+  ): Promise<SessionWindow | null> {
+    if (this.windowsBlockedBy(now) !== null || !w.handle) return null;
+    const window: SessionWindow = { ...w, opened_at: decidedAt, expires_at: decidedAt + this.ttlSeconds };
+    if (window.expires_at <= now || await this.invalidated(window, now)) return null;
+    const key = SessionRegistry.key(w.thumbprint, w.policy, policyFingerprint);
+    await this.store.putSessionRecord(key, { version: decidedAt, forget_after: window.expires_at + EXPIRED_WINDOW_RETENTION_SECONDS, value: window });
+    const stored = await this.readWindow(w.thumbprint, w.policy, now, policyFingerprint);
+    return stored?.presentation_id === w.presentation_id ? stored : null;
   }
 
-  /** The window's key, for verifying a later request's signature (only for a known keyid). */
-  keyFor(thumbprint: string): Ed25519PublicJwk | null {
-    for (const w of this.windows.values()) if (w.thumbprint === thumbprint) return w.jwk;
-    return null;
-  }
-
-  end(thumbprint: string, policy?: string): number {
-    let n = 0;
-    for (const [k, w] of this.windows) if (w.thumbprint === thumbprint && (policy === undefined || w.policy === policy)) { this.windows.delete(k); n++; }
-    return n;
-  }
-
-  endByHandle(handle: string): number {
-    let n = 0;
-    for (const [k, w] of this.windows) if (w.handle === handle) { this.windows.delete(k); n++; }
-    return n;
-  }
-
-  endByDeviceRef(deviceRef: string): number {
-    let n = 0;
-    for (const [k, w] of this.windows) if (w.device_ref === deviceRef) { this.windows.delete(k); n++; }
-    return n;
-  }
-
-  /** The next request on any live window of this handle must present afresh. */
-  markForRerun(handle: string): void {
-    if ([...this.windows.values()].some((w) => w.handle === handle)) this.rerun.add(handle);
-  }
-
-  private forgetRerunIfDone(handle: string): void {
-    if (![...this.windows.values()].some((w) => w.handle === handle)) this.rerun.delete(handle);
-  }
-
-  /** Apply one standing-feed event. */
-  apply(event: { kind: string; handle: string; device_ref?: string | undefined }, nowSeconds: number): void {
-    this.prune(nowSeconds);
-    switch (event.kind as FeedEventKind) {
-      case 'key_rotated':
-        this.endByHandle(event.handle);
-        this.rotatedHandles.set(event.handle, nowSeconds + this.memorySeconds);
-        break;
-      case 'device_revoked':
-        if (event.device_ref) {
-          this.endByDeviceRef(event.device_ref);
-          this.revokedDevices.set(event.device_ref, nowSeconds + this.memorySeconds);
-        }
-        break;
-      case 'adverse_event':
-      case 'adverse_outcome':
-      case 'outcome_withdrawn':
-        this.markForRerun(event.handle);
-        break;
-      default:
-        // An event kind this gate does not know: the safe reading is that the presenter's state
-        // changed. End its windows; a fresh presentation carries the current record.
-        this.endByHandle(event.handle);
+  private async readWindow(thumbprint: string, policy: string, now: number, policyFingerprint: string): Promise<SessionWindow | null> {
+    const record = await this.store.getSessionRecord(SessionRegistry.key(thumbprint, policy, policyFingerprint), now);
+    if (!record) return null;
+    const w = record.value;
+    if (!isRecord(w) || w.thumbprint !== thumbprint || w.policy !== policy || typeof w.presentation_id !== 'string' ||
+        typeof w.handle !== 'string' || (w.device_ref !== null && typeof w.device_ref !== 'string') ||
+        w.opened_at !== record.version || w.expires_at !== record.forget_after - EXPIRED_WINDOW_RETENTION_SECONDS) {
+      throw new GateStateError('a stored session window is malformed');
     }
+    const jwk = parseEd25519PublicJwk(w.jwk);
+    if (!jwk) throw new GateStateError('a stored request key is malformed');
+    return { thumbprint, policy, jwk, presentation_id: w.presentation_id, handle: w.handle, device_ref: w.device_ref,
+      opened_at: record.version, expires_at: record.forget_after - EXPIRED_WINDOW_RETENTION_SECONDS };
   }
 
-  /** Named refusals for a FRESH presentation whose handle or device the feed already ended. */
-  refusalsFor(handle: string | null, deviceRef: string | null, nowSeconds: number): string[] {
-    this.prune(nowSeconds);
-    const out: string[] = [];
-    if (handle && this.rotatedHandles.has(handle)) out.push('standing_handle_rotated');
-    if (deviceRef && this.revokedDevices.has(deviceRef)) out.push('device_revoked');
-    return out;
+  async keyFor(thumbprint: string, policy: string, now: number, policyFingerprint = ''): Promise<Ed25519PublicJwk | null> {
+    return (await this.readWindow(thumbprint, policy, now, policyFingerprint))?.jwk ?? null;
   }
 
-  /** Live window count (diagnostics). */
-  size(): number { return this.windows.size; }
+  async find(thumbprint: string, policy: string, now: number, policyFingerprint = ''): Promise<{ ok: true; window: SessionWindow } | { ok: false; reason: WindowRefusal }> {
+    const w = await this.readWindow(thumbprint, policy, now, policyFingerprint);
+    if (!w) return { ok: false, reason: 'session_none' };
+    if (now >= w.expires_at) return { ok: false, reason: 'session_expired' };
+    const reason = await this.invalidated(w, now) ?? this.windowsBlockedBy(now);
+    return reason ? { ok: false, reason } : { ok: true, window: w };
+  }
 
-  private prune(now: number): void {
-    for (const [k, w] of this.windows) if (now >= w.expires_at) this.windows.delete(k);
-    for (const [k, until] of this.rotatedHandles) if (now > until) this.rotatedHandles.delete(k);
-    for (const [k, until] of this.revokedDevices) if (now > until) this.revokedDevices.delete(k);
+  private async invalidated(w: SessionWindow, now: number): Promise<WindowRefusal | null> {
+    const [ended, rerun] = await Promise.all([
+      this.refusalsFor(w.handle, w.device_ref, now),
+      this.store.getSessionRecord(JSON.stringify(['rerun', w.handle]), now),
+    ]);
+    if (ended.length > 0) return 'session_none';
+    if (rerun === null) return null;
+    if (typeof rerun.value !== 'number' || !Number.isSafeInteger(rerun.value)) throw new GateStateError('a session invalidation is malformed');
+    return rerun.value >= w.opened_at ? 'session_rerun_required' : null;
+  }
+
+  /** The feed subscriber calls this only after verifying the signed feed segment. */
+  async apply(event: { kind: string; handle: string; device_ref?: string | undefined; seq: number }, observedAt: number): Promise<void> {
+    const ref = event.kind === 'device_revoked' ? event.device_ref : event.handle;
+    if (!ref) return;
+    const group = event.kind === 'key_rotated' ? 'rotation' : event.kind === 'device_revoked' ? 'revocation' : 'rerun';
+    await this.store.putSessionRecord(JSON.stringify([group, ref]), {
+      version: event.seq, forget_after: observedAt + this.memorySeconds, value: observedAt,
+    });
+  }
+
+  /** Named refusals for a fresh presentation after its handle rotated or its device was revoked. */
+  async refusalsFor(handle: string | null, deviceRef: string | null, now: number): Promise<string[]> {
+    const [rotation, revocation] = await Promise.all([
+      handle && this.store.getSessionRecord(JSON.stringify(['rotation', handle]), now),
+      deviceRef && this.store.getSessionRecord(JSON.stringify(['revocation', deviceRef]), now),
+    ]);
+    return [...(rotation ? ['standing_handle_rotated'] : []), ...(revocation ? ['device_revoked'] : [])];
   }
 }

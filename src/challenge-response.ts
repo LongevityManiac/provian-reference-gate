@@ -151,6 +151,7 @@ function committedThumbprint(recorded: Decision, token: string): string | null {
 export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: SignedRequest, o: AuthorizeOptions): Promise<RequestAuthorization> {
   const now = gate.nowSeconds();
   const mode = gate.modeOf(policy);
+  const policyFingerprint = gate.policyFingerprint(policy);
   const challenge = async (reason: string): Promise<RequestAuthorization> => {
     const envelope = await gate.issueChallenge(policy);
     return { outcome: 'respond', reason, decision: null, response: challengeResponse(envelope, { ...(o.payment ? { payment: o.payment } : {}), reason }) };
@@ -203,7 +204,7 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
     if (decision.decision !== 'allow') return refuse(403, decision.reasons[0] ?? 'blocked', decision, headers);
     if (reuse) {
       // The standing feed may have ended this presenter's handle or device since the decision.
-      const ended = gate.sessions.refusalsFor(decision.binding?.standing_handle ?? null,
+      const ended = await gate.sessions.refusalsFor(decision.binding?.standing_handle ?? null,
         decision.binding?.device?.bound === true ? decision.binding.device.device_ref : null, now);
       if (ended.length > 0) return refuse(403, ended[0] as string);
     }
@@ -212,27 +213,28 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
     let window: SessionWindow | null = null;
     let windowNotOpened: string | undefined;
     if (decision.would_have === 'allow' && decision.presentation) {
-      const blocked = gate.sessions.windowsBlockedBy();
+      const blocked = gate.sessions.windowsBlockedBy(now);
       if (decision.approval !== undefined) windowNotOpened = 'step_up_admits_once';
       else if (blocked) windowNotOpened = blocked;
       else if (decision.binding?.standing_handle == null) windowNotOpened = 'standing_handle_absent';
       else {
-        window = gate.sessions.open({
+        window = await gate.sessions.open({
           thumbprint: keyid, jwk: sig.jwk, presentation_id: decision.presentation.id, handle: decision.binding.standing_handle,
           device_ref: decision.binding.device?.bound === true ? decision.binding.device.device_ref : null,
           policy: policy.slug,
-        }, now);
+        }, now, { policyFingerprint, decidedAt: Math.floor(Date.parse(decision.at) / 1000) });
+        if (!window) windowNotOpened = 'session_window_unavailable';
       }
     }
     return paid({ outcome: 'admit', via: 'presentation', decision, window, ...(windowNotOpened ? { windowNotOpened } : {}), headers });
   }
 
   // A later request: the signature alone, on a live window.
-  const known = gate.sessions.keyFor(keyid);
+  const known = await gate.sessions.keyFor(keyid, policy.slug, now, policyFingerprint);
   if (!known) return mode === 'monitor' ? monitorAdmit('session_none', keyid) : challenge('session_none');
   const sig = await verifyRequestSignature(req, { nowSeconds: now, nonceStore: o.nonceStore, resolveKey: () => known });
   if (!sig.ok) return refuse(401, sig.reason);
-  const found = gate.sessions.find(keyid, policy.slug, now);
+  const found = await gate.sessions.find(keyid, policy.slug, now, policyFingerprint);
   if (!found.ok) return mode === 'monitor' ? monitorAdmit(found.reason, keyid) : challenge(found.reason);
   if (mode === 'monitor') {
     const decision = await gate.decideWithoutPresentation(policy, {

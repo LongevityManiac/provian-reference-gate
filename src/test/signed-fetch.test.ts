@@ -205,7 +205,7 @@ test('RED — the delivered token signed by a different request key is refused; 
   const stolenBody = await stolen.json() as Decision;
   assert.equal(stolen.status, 403);
   assert.ok(stolenBody.reasons.includes('challenge: already answered'), JSON.stringify(stolenBody.reasons));
-  assert.equal(r.gate.sessions.keyFor(keyB.thumbprint), null, 'no window for the other key');
+  assert.equal(await r.gate.sessions.keyFor(keyB.thumbprint, policy.slug, NOW, r.gate.policyFingerprint(policy)), null, 'no window for the other key');
   // Key A, the committed key, reuses the recorded allow (nothing consumed by B's attempt).
   const owner = await signedRetry(r, token, keyA);
   assert.equal(owner.status, 200);

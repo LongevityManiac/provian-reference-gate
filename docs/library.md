@@ -160,14 +160,11 @@ those headers are sent. `expires - created` is at most 60 seconds and the nonce 
     would-have decision (`gate.decideWithoutPresentation`: `would_have: block`, for
     `presentation_required`, `session_none` or the window's refusal), and a request on a live window
     with a `would_have: allow` decision; each is sealed into the admission log.
-- `SessionRegistry({ ttlSeconds?, requireFeed? })` holds the windows (pass it as `sessions` to
-  `Gate.create`). Windows open only while a standing feed is attached and fresh, unless
-  `requireFeed: false`. A presentation with no standing handle opens no window. Windows end by
-  `end(thumbprint)`, `endByHandle(handle)` and `endByDeviceRef(deviceRef)`. Windows live in the
-  process that opened them; they are not part of the shared state store.
-- Payment, when configured, is checked on every admitted request by `payment.verify`;
-  `x402FacilitatorVerifier(url)` verifies and settles through an x402 facilitator. A paid resource
-  with no verifier is refused (`payment_unverifiable`).
+- `SessionRegistry({ ttlSeconds?, requireFeed?, stateStore?, maxHeadAgeSeconds? })` holds the
+  windows. Pass the same state store the gate uses for decisions. The standalone service
+  persists the feed checkpoint in that store, so a cold instance can read intervening
+  feed segments before it reuses windows. A stale feed suspends reuse. A signed request
+  still needs the same key, a fresh nonce and the same policy version.
 
 ## Device binding and session content
 

@@ -1268,7 +1268,7 @@ not records of real actors.**
 | `GATE_DOMAIN` | required | The lowercase hostname this gate serves HTTPS on; the audience of every challenge |
 | `PORT` | `8080` | |
 | `GATE_DATA_DIR` | `./data` | Operator storage: key, admission receipts, and — unless `GATE_STATE_URL` is set — the gate's state (`state/`: issued challenges and their answers), the one-shot seen-store (`presentations-seen.json`) and the request-signature nonces (`request-nonces.json`), safe for several processes on one host or a shared POSIX volume |
-| `GATE_STATE_URL` | unset | `gs://<bucket>/<prefix>`: keep issued challenges, their answers, accepted presentation ids and request nonces in Cloud Storage, shared by every instance (written with `ifGenerationMatch` preconditions, so the first writer wins; the instance's service account token comes from the metadata server). Grant the gate's service account `roles/storage.objectUser` on the bucket and nobody else write access (whoever can write it can record answers); a lifecycle rule (for example, delete after 2 days) clears old records |
+| `GATE_STATE_URL` | unset | `gs://<bucket>/<prefix>`: keep issued challenges, their answers, accepted presentation ids, request nonces, session windows and feed checkpoints in Cloud Storage, shared by every instance (written with `ifGenerationMatch` preconditions, so the first writer wins; the instance's service account token comes from the metadata server). Grant the gate's service account `roles/storage.objectUser` on the bucket and nobody else write access (whoever can write it can record answers); use lifecycle rules for expired challenge and nonce prefixes and keep the shared feed checkpoint |
 | `GATE_ADMISSION_LOG` | `true` | Service and walkthrough: keep admission receipts; `false` turns only logging off |
 | `GATE_KEY_JSON` | unset | The key document as one JSON string (from a secret manager), so every container instance shares one identity; overrides the key file |
 | `PROVIAN_RELAY_URL` | `https://api.provian.ai` | Provian's keys (`/v1/present/jwks`) and the stateless verify (`/v1/present/verify`) |
@@ -1304,7 +1304,7 @@ Every instance must share one identity and one state:
 |---|---|
 | `GATE_DOMAIN` | your gate's hostname |
 | `GATE_KEY_JSON` | the gate key document, from your secret manager (every instance signs as the same domain) |
-| `GATE_STATE_URL` | `gs://<bucket>/<prefix>`: challenges, answers, accepted presentations and request nonces |
+| `GATE_STATE_URL` | `gs://<bucket>/<prefix>`: challenges, answers, accepted presentations, request nonces, session windows and feed checkpoints |
 | `GATE_FEED_URL` | the standing feed, if you want bound-session windows |
 
 `GATE_DATA_DIR` still holds the admission log: mount a durable volume there, or set

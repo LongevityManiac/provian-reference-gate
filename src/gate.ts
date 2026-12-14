@@ -271,8 +271,8 @@ export class Gate {
     this.fetchFn = opts.fetchFn ?? fetch;
     this.anchorFetchFn = opts.fetchFn ?? anchorFetch;
     this.now = opts.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
-    this.sessions = opts.sessions ?? new SessionRegistry();
     this.state = opts.stateStore ?? createMemoryGateStateStore();
+    this.sessions = opts.sessions ?? new SessionRegistry({ stateStore: this.state });
   }
 
   /** Build a gate. Fetches Provian's presentation keys once unless `jwks` is given. */
@@ -567,6 +567,7 @@ export class Gate {
       const r = await this.relayVerifyToken(token, envelope);
       relayStatus = r.status;
       relay = r.body;
+      if (r.status === 'unreachable' && r.body?.error === 'onchain_check_unavailable') throw new GateStateError('onchain_check_unavailable');
       if (r.status === 'unreachable') {
         // No verdict: nothing was claimed and nothing is recorded; the presenter can send the same token again.
         const why = r.httpStatus === null ? 'the relay could not be reached' : `the relay gave no verdict (HTTP ${r.httpStatus})`;
@@ -591,6 +592,7 @@ export class Gate {
       local = await this.localVerify(token, envelope, now, evidence);
     }
     if (!local.valid) {
+      if (String(local.reason) === 'onchain_check_unavailable') throw new GateStateError('onchain_check_unavailable');
       const replay: VerificationRecord['replay'] = local.reason === 'replayed' ? 'replayed' : 'n/a';
       const verification: VerificationRecord = { relay: relayStatus, local: 'invalid', onchain_checked: false, replay };
       if (!RECORDED_LOCAL_REASONS.includes(local.reason)) return this.block(policy, [`local verify: ${local.reason}`], null, [], null, verification);
@@ -625,7 +627,7 @@ export class Gate {
     // STEP 4 — the decision. The gate's own state first: a handle or device the standing feed
     // already ended is refused even on a fresh presentation.
     const deviceRef = extensions.device?.bound === true ? extensions.device.device_ref : null;
-    const gateStateReasons = this.sessions.refusalsFor(extensions.standingHandle, deviceRef, now);
+    const gateStateReasons = await this.sessions.refusalsFor(extensions.standingHandle, deviceRef, now);
     let approval: ApprovalVerdict = null;
     if (opts.approval !== undefined) {
       evidence.context = { ...evidence.context, approval: { receipt: opts.approval.receipt, action: opts.approval.action, claim: 'not_claimed' } };
