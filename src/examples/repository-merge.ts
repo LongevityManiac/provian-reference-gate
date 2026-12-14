@@ -10,10 +10,11 @@
  * (the forge webhook's `service:github_commit` and its siblings) under the `forge_witnessed`
  * class. An agent whose commits no forge ever witnessed reads 0 there and is blocked.
  */
+import { definePolicy } from '../policy.js';
 import type { GatePolicy, VerifiedView } from '../types.js';
 import { standingValue } from '../policy.js';
 
-export const repositoryMerge: GatePolicy = {
+export const repositoryMerge: GatePolicy = definePolicy({
   slug: 'repository-merge',
   revision: 'repository-merge@1',
   name: 'Repository merge gate',
@@ -40,4 +41,4 @@ export const repositoryMerge: GatePolicy = {
     if (standingValue(view.standing, 'standing.reputation_slashed') > 0) reasons.push('this presenter’s reputation has been slashed');
     return reasons;
   },
-};
+});

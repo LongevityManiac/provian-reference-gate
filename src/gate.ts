@@ -69,7 +69,7 @@ import {
 import type { AnsweredPredicate, Decision, EnforcementMode, GateKey, GatePolicy, Predicate, StepUpRequirement, VerificationRecord, VerifiedView } from './types.js';
 import { EARN_RECORD_LINK } from './types.js';
 import { sha256Tagged } from './canonical.js';
-import { adverseStandingOf, describePredicate, samePredicate, samePredicateSet, sameDisclosureSet } from './policy.js';
+import { adverseStandingOf, describePredicate, revisionOf, samePredicate, samePredicateSet, sameDisclosureSet } from './policy.js';
 import { issueGateChallenge, parseGateChallenge, verifyGateChallenge, type ChallengeRequire, type GateChallengeEnvelope } from './challenge-require.js';
 import { extensionsOf } from './presentation-extensions.js';
 import { actionClassOf, approvalVerdictFor, evaluatePolicy, isEnforcementMode, type ApprovalVerdict } from './enforcement.js';
@@ -190,16 +190,19 @@ const RECORDED_LOCAL_REASONS: readonly string[] = ['expired'];
  * challenge's answer: the ones about the token itself — its shape, its signatures and keys, its
  * binding to this challenge, its deadline, its answers. Not listed, so never recorded: the relay's
  * on-chain and record checks (`pe_fact_proof_onchain_invalid`, `disclosure_record_invalid`), which it
- * also reports when its own Base read fails; `not_yet_valid` (a clock); and any reason this gate does
- * not know. Those block, record nothing, and the presenter can send the same token again.
+ * also reports when its own Base read fails; `not_yet_valid` (a clock); an unknown signing key
+ * (`reputation_jws_unknown_kid`, `pe_fact_cosign_unknown_kid`): an answer is recorded only after the
+ * token verified under this gate's own copy of Provian's keys, so the relay instance that answered has
+ * not yet loaded a key this gate trusts, and a resend can reach one that has; and any reason this gate
+ * does not know. Those block, record nothing, and the presenter can send the same token again.
  */
 const RECORDED_RELAY_REASONS: readonly string[] = [
   'malformed', 'unsupported_version', 'tier_mismatch', 'missing_binding_fields', 'audience_mismatch', 'challenge_mismatch',
   'expired', 'window_too_long', 'bad_presenter_pop', 'presenter_address_mismatch',
   'reputation_not_signed', 'reputation_jws_malformed', 'reputation_jws_unsupported_alg', 'reputation_jws_wrong_typ',
-  'reputation_jws_unknown_kid', 'reputation_jws_bad_signature', 'reputation_jws_issuer_mismatch', 'reputation_payload_mismatch',
+  'reputation_jws_bad_signature', 'reputation_jws_issuer_mismatch', 'reputation_payload_mismatch',
   'pe_fact_no_claims', 'pe_fact_not_cosigned', 'pe_fact_cosign_malformed', 'pe_fact_cosign_unsupported_alg', 'pe_fact_cosign_wrong_typ',
-  'pe_fact_cosign_unknown_kid', 'pe_fact_cosign_bad_signature', 'pe_fact_cosign_issuer_mismatch', 'pe_fact_cosign_payload_mismatch',
+  'pe_fact_cosign_bad_signature', 'pe_fact_cosign_issuer_mismatch', 'pe_fact_cosign_payload_mismatch',
   'pe_fact_no_proofs', 'pe_fact_claim_proof_mismatch', 'pe_fact_too_many_claims', 'pe_fact_duplicate_claim',
   'predicates_unanswered', 'disclosures_unanswered', 'disclosures_require_reputation_tier', 'standing_withheld',
   'predicates_require_reputation_tier', 'presenter_mismatch', 'challenge_expired', 'requester_mismatch',
@@ -409,9 +412,11 @@ export class Gate {
    * (their source does not show the values they close over), so the rules count through:
    *
    *   `revision`   the author's revision string, which must change whenever the policy's behavior
-   *                does. With one, the fingerprint is the same in every process and on every instance:
-   *                a decision is reused across restarts and instances.
-   *   no revision  this process and this policy object: a random identity drawn per object in this
+   *                does. It counts only for a policy made with `definePolicy`, and only while the policy
+   *                carries the very rule functions that revision was defined with (a copy that swaps a
+   *                rule loses it). Then the fingerprint is the same in every process and on every
+   *                instance: a decision is reused across restarts and instances.
+   *   otherwise    this process and this policy object: a random identity drawn per object in this
    *                process. A decision is reused only inside the process that made it, never after a
    *                restart or on another instance.
    *
@@ -420,8 +425,9 @@ export class Gate {
    */
   policyFingerprint(policy: GatePolicy): string {
     const code = (f: unknown): string | null => (typeof f === 'function' ? f.toString() : null);
-    const rulesIdentity = typeof policy.revision === 'string' && policy.revision.length > 0
-      ? { revision: policy.revision }
+    const revision = revisionOf(policy);
+    const rulesIdentity = revision !== undefined
+      ? { revision }
       : { process: PROCESS_IDENTITY, object: objectIdentity(policy) };
     return sha256Tagged({
       v: 2, rules_identity: rulesIdentity, gate: this.domain, slug: policy.slug, action: policy.action, predicates: policy.predicates, disclosures: policy.disclosures ?? [],

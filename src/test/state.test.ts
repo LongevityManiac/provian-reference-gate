@@ -322,6 +322,32 @@ test('RED — a relay refusal is final only when it is about the token: on-chain
   assert.equal((await gate.challengeStatus(policy, env2.challenge))?.state, 'decided');
 });
 
+test('RED — a relay instance that does not know a key this gate trusts is no verdict: nothing recorded, and the resend is decided', async () => {
+  // The token verified under this gate's own copy of Provian's keys, so an unknown kid at the relay
+  // means that instance has not loaded the key yet (a key rotation while two revisions serve).
+  const w = world(); const b = directoryBackend();
+  let reason = '';
+  let good = false;
+  const relay = (async (input: string | URL | Request, init?: RequestInit) => good
+    ? fakeRelayFetch((body) => ({ json: relayShapedAnswer(body.token as string) }))(input, init)
+    : fakeRelayFetch(() => ({ json: { valid: false, reason } }))(input, init)) as typeof fetch;
+  const gate = await gateOver(w, b, { relayVerify: true, fetchFn: relay });
+  for (const r of ['reputation_jws_unknown_kid', 'pe_fact_cosign_unknown_kid']) {
+    good = false; reason = r;
+    const env = await gate.issueChallenge(policy);
+    const token = tokenFor(w, env);
+    const d = await gate.decide(policy, token);
+    assert.equal(d.decision, 'block', r);
+    assert.deepEqual(d.reasons, [`relay verify: ${r}`], r);
+    assert.equal((await gate.challengeStatus(policy, env.challenge))?.state, 'waiting', r);
+    assert.equal(await gate.priorAnswer(policy, token), null, r);
+    // The resend reaches an instance that has the key.
+    good = true;
+    assert.equal((await gate.decide(policy, token)).decision, 'allow', `${r}: the resend is decided`);
+    assert.equal((await gate.challengeStatus(policy, env.challenge))?.state, 'decided', r);
+  }
+});
+
 test('an unreadable state store answers 503 and admits nothing; RED: the same requests with the store back answer normally', async () => {
   const w = world(); const fake = new FakeGcs(); const b = gcsBackend(fake);
   const gate = await gateOver(w, b);

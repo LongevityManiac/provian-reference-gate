@@ -19,14 +19,16 @@ import {
   type ChallengeEnvelope, type PresentationDelivery, type RequestKey,
 } from '@provian/agent-sdk';
 import { Gate, generateGateKey } from '../gate.js';
-import { requestBoundSession } from '../examples/index.js';
+import { counterpartyOnboarding, requestBoundSession } from '../examples/index.js';
+import { definePolicy, revisionOf } from '../policy.js';
+import { hardenPolicy, hardeningConfigFromEnv } from '../config.js';
 import { createGateService } from '../service.js';
 import { SessionRegistry } from '../sessions.js';
 import { StandingFeedSubscriber, createMemoryFeedCursorStore } from '../standing-feed.js';
 import { FeedFixture } from '../illustrative/feed-fixture.js';
 import { DOMAIN, forgeReputationToken, makeIssuer, makePresenter, type Issuer, type Presenter } from '../illustrative/forge.js';
 import { establishedPresenter, freshPresenter, ILLUSTRATIVE_NOW as NOW } from '../illustrative/presenters.js';
-import type { Decision, EnforcementMode, GatePolicy } from '../types.js';
+import type { Decision, EnforcementMode, GatePolicy, VerifiedView } from '../types.js';
 import { createMemoryGateStateStore } from '../state-store.js';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
@@ -393,6 +395,25 @@ async function decidedThenRestarted(o: { policy: GatePolicy; jwksAfter?: 'same' 
   return { first, make: () => make(after), token, signed: () => ({ ...req, headers: signRequest(req, rk, { created: NOW }) }) };
 }
 
+test('RED — a copy that swaps a rule function does not inherit the stock revision', async () => {
+  const gate = await Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: makeIssuer().jwks, relayVerify: false, nowSeconds: () => NOW });
+  const closure = (n: number) => (view: VerifiedView): string[] => ((view.standing['standing.adverse_events'] ?? 0) > n ? ['too many adverse events'] : []);
+  const copy = (n: number): GatePolicy => ({ ...counterpartyOnboarding, slug: 'closure-rule', standing: closure(n) });
+  const lenient = copy(1000); const strict = copy(-1);
+  assert.equal(lenient.revision, counterpartyOnboarding.revision, 'the spread carries the stock revision string');
+  assert.equal(revisionOf(lenient), undefined, 'but the revision does not vouch for a rule it was not defined with');
+  assert.notEqual(gate.policyFingerprint(lenient), gate.policyFingerprint(strict), 'equal source, equal revision string, different closure: never the same');
+  // The twin: a spread that keeps the stock functions (the hardening settings) keeps the stock revision.
+  const hardened = hardenPolicy(counterpartyOnboarding, hardeningConfigFromEnv({}));
+  assert.notEqual(hardened, counterpartyOnboarding);
+  assert.equal(revisionOf(hardened), counterpartyOnboarding.revision);
+  assert.equal(gate.policyFingerprint(hardened), gate.policyFingerprint(counterpartyOnboarding));
+  // A changed revision on the same functions is not one they were defined under either.
+  assert.equal(revisionOf({ ...counterpartyOnboarding, revision: 'counterparty-onboarding@2' }), undefined);
+  // definePolicy itself needs a revision.
+  assert.throws(() => definePolicy({ ...counterpartyOnboarding, revision: '' }), /non-empty revision/);
+});
+
 test('RED — a decision signed under a presentation key the gate no longer trusts is not reused', async () => {
   const same = await decidedThenRestarted({ policy, jwksAfter: 'same' });
   const g1 = await same.make();
@@ -409,14 +430,17 @@ test('RED — a decision signed under a presentation key the gate no longer trus
 test('RED — a rule that closes over a value: without a revision, reuse stays inside the process and the object that decided', async () => {
   // The same source, different behavior: only the closed-over limit differs.
   const withoutRevision = (p: GatePolicy): GatePolicy => { const { revision: _r, ...rest } = p; return rest; };
-  const withMax = (n: number, revision?: string): GatePolicy => ({ ...withoutRevision(policy), slug: 'with-max', ...(revision !== undefined ? { revision } : {}),
-    standing: (view) => ((view.standing['standing.adverse_events'] ?? 0) > n ? ['too many adverse events'] : []) });
+  const withMax = (n: number, revision?: string): GatePolicy => {
+    const p: GatePolicy = { ...withoutRevision(policy), slug: 'with-max', ...(revision !== undefined ? { revision } : {}),
+      standing: (view) => ((view.standing['standing.adverse_events'] ?? 0) > n ? ['too many adverse events'] : []) };
+    return revision !== undefined ? definePolicy(p) : p;
+  };
   const gate = await Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: makeIssuer().jwks, relayVerify: false, nowSeconds: () => NOW });
   const lenient = withMax(1000); const strict = withMax(-1);
   assert.equal(gate.policyFingerprint(lenient), gate.policyFingerprint(lenient), 'the same object in this process');
   assert.notEqual(gate.policyFingerprint(lenient), gate.policyFingerprint(strict), 'equal source, different closure: never the same');
   assert.notEqual(gate.policyFingerprint(lenient), gate.policyFingerprint(withMax(1000)), 'a restart rebuilds the object: no reuse');
-  // With a revision the author keeps, the fingerprint is shared across objects and processes, and moves with it.
+  // With a revision the author defines and keeps, the fingerprint is shared across objects and processes, and moves with it.
   assert.equal(gate.policyFingerprint(withMax(1000, 'with-max@1000')), gate.policyFingerprint(withMax(1000, 'with-max@1000')));
   assert.notEqual(gate.policyFingerprint(withMax(1000, 'with-max@1000')), gate.policyFingerprint(withMax(-1, 'with-max@-1')));
   // Another process: a revision gives the same fingerprint there; no revision never does.

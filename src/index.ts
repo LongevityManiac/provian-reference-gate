@@ -17,6 +17,7 @@ export {
   describePredicate, canonicalPredicate, samePredicate, samePredicateSet, evaluatePredicates,
   describeDisclosure, sameDisclosureSet,
   adverseStandingOf, adverseSentences, standingValue, sessionContentStepUp, stepUpObjections,
+  definePolicy, revisionOf,
 } from './policy.js';
 export {
   counterpartyOnboarding, paymentRail, repositoryMerge, missionCriticalAction, sensitiveSite, examplePolicies,

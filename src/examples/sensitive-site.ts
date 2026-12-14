@@ -31,6 +31,7 @@
  * `credential` names the digest and issuer root your site requires; the defaults are the
  * illustrative fixture's credential.
  */
+import { definePolicy } from '../policy.js';
 import { sha256Tagged } from '../canonical.js';
 import type { CanonicalDisclosureRequest, DisclosureAnswer } from '@provian/agent-sdk';
 import type { GatePolicy, VerifiedView } from '../types.js';
@@ -74,7 +75,7 @@ export function sensitiveSite(credential: NamedCredential = ILLUSTRATIVE_CREDENT
   if (!/^[0-9a-f]{64}$/.test(credential.digest)) throw new Error('credential.digest must be 64 hex');
   if (!/^[0-9a-f]{64}$/.test(credential.issuer)) throw new Error('credential.issuer must be the 64-hex sha256 fingerprint of a pinned root');
   const request = credentialRequest(credential);
-  return {
+  return definePolicy({
     slug: 'sensitive-site',
     // The rules close over `credential`: it is part of the revision.
     revision: `sensitive-site@1:${sha256Tagged(credential)}`,
@@ -99,5 +100,5 @@ export function sensitiveSite(credential: NamedCredential = ILLUSTRATIVE_CREDENT
       const objection = credentialObjection(answer, credential);
       return objection ? [objection] : [];
     },
-  };
+  });
 }

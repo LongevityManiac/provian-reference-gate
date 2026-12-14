@@ -232,9 +232,11 @@ A policy is `{ slug, name, action, description, predicates, disclosures?, standi
 It may also name `stepUp?(view)` (further objections a gate-written approval can answer),
 `sessionContent?` (`'off'` opts the policy out of the session-content step-up below),
 `revision?` (a string you change whenever the policy's behavior changes, including any value its
-rule functions close over; a signed retry reuses a decision made before a restart or on another
-instance only under the same revision, and a policy without one reuses decisions only inside the
-process that made them), `stepUpAction?(view, reasons)` (the exact action a person approves: `{ text, fields }`, where every
+rule functions close over; define the policy with `definePolicy({ ... })` and a signed retry reuses a
+decision made before a restart or on another instance only under the same revision. The revision
+vouches for the exact rule functions it was defined with: a copy that replaces a rule function does
+not inherit it, and a policy whose revision does not count reuses decisions only inside the process
+that made them), `stepUpAction?(view, reasons)` (the exact action a person approves: `{ text, fields }`, where every
 field value is a string of at most 512 characters, a finite number or a boolean — the relay carries
 nothing else, and the gate refuses to sign anything else), `actionClass?`, `stepUpScope?` and
 `requireDeviceBinding?`. Without `stepUpAction` the gate writes the action itself: the policy's

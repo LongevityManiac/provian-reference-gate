@@ -11,10 +11,11 @@
  * The rule is the default for every policy (a policy opts out with `sessionContent: 'off'`). This
  * example adds only the narrower scope a step-up admits: this one change, once.
  */
+import { definePolicy } from '../policy.js';
 import type { GatePolicy } from '../types.js';
 import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
-export const sessionContentCheck: GatePolicy = {
+export const sessionContentCheck: GatePolicy = definePolicy({
   slug: 'session-content-step-up',
   revision: 'session-content-step-up@1',
   name: 'Session-content step-up',
@@ -25,4 +26,4 @@ export const sessionContentCheck: GatePolicy = {
   predicates: [...BASELINE_PREDICATES],
   standing: baselineStanding,
   sessionContent: 'step_up',
-};
+});

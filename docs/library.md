@@ -39,7 +39,9 @@ records nothing either — any relay answer other than its refusal of the token 
 `valid: false`, with a reason about the token's shape, signatures and keys, binding, deadline or
 answers): no answer, a 4xx about the request, 429, 5xx, the relay's on-chain and record checks
 (`pe_fact_proof_onchain_invalid`, `disclosure_record_invalid`, which it also reports when its own
-Base read fails), `not_yet_valid`, an unknown reason; a seen-store that could not
+Base read fails), `not_yet_valid`, an unknown signing key (`reputation_jws_unknown_kid`,
+`pe_fact_cosign_unknown_kid`: the token already verified under this gate's keys, so that relay
+instance has not loaded one yet), an unknown reason; a seen-store that could not
 be reached, an anchor read whose RPC failed, a clock behind the presenter's — and neither
 do a replay of an accepted presentation or a token sent to another policy's endpoint. A state store
 that cannot record a decided answer throws `GateStateError` (503); as with an admission-log failure,
@@ -141,8 +143,11 @@ those headers are sent. `expires - created` is at most 60 seconds and the nonce 
     under (`gate.policyFingerprint(policy)`, stored with the answer: its questions, disclosures,
     settings, rule source, the action class's mode, the gate, and its `revision`). A rule function's
     closed-over values cannot be read, so the `revision` string is how its author says the rules are
-    unchanged: with one, decisions are reused across restarts and instances; without one, only inside
-    the process that made them, for the same policy object (the stock policies carry one). Then an allow is reused, a block is `403` with that decision, and
+    unchanged. It counts only for a policy made with `definePolicy`, and only while the policy carries
+    the very rule functions that revision was defined with (`revisionOf(policy)` says which revision
+    counts): then decisions are reused across restarts and instances. Otherwise, including a spread
+    copy that swaps a rule function, they are reused only inside the process that made them, for the
+    same policy object (the stock policies are defined this way). Then an allow is reused, a block is `403` with that decision, and
     nothing is claimed twice. An allow a gate-written approval admitted (`decision.approval`) is
     single-use: never reused, and it opens no window (`windowNotOpened: 'step_up_admits_once'`). Any other token — or the same token under
     another key — goes to `decide` with the signing key's thumbprint (`request_key_unbound` /

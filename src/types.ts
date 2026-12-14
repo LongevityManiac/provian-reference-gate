@@ -88,8 +88,10 @@ export interface GatePolicy {
    * The policy's revision, which its author changes whenever its behavior changes — including any
    * value its rule functions close over. A gate cannot read a closure, so this string is how a
    * decision made before a restart (or on another instance) is known to have been made under the same
-   * rules: a recorded decision is reused across processes only under the same revision. Without one, a
-   * decision is reused only inside the process that made it, for the same policy object.
+   * rules: a recorded decision is reused across processes only under the same revision. The revision
+   * counts only for a policy made with `definePolicy`, and only for the exact rule functions it was
+   * defined with: a copy that replaces a rule function does not inherit it. Otherwise a decision is
+   * reused only inside the process that made it, for the same policy object.
    */
   readonly revision?: string;
   readonly name: string;

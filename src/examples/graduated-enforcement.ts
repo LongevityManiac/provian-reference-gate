@@ -10,10 +10,11 @@
  *             and admits only the narrower scope
  *   enforce   a policy objection blocks
  */
+import { definePolicy } from '../policy.js';
 import type { GatePolicy } from '../types.js';
 import { BASELINE_PREDICATES, baselineStanding } from './capability-common.js';
 
-export const graduatedEnforcement: GatePolicy = {
+export const graduatedEnforcement: GatePolicy = definePolicy({
   slug: 'graduated-enforcement',
   revision: 'graduated-enforcement@1',
   name: 'Graduated enforcement',
@@ -27,4 +28,4 @@ export const graduatedEnforcement: GatePolicy = {
     ...BASELINE_PREDICATES,
   ],
   standing: baselineStanding,
-};
+});
