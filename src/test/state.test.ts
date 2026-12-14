@@ -212,6 +212,51 @@ test('RED — a refusal the presenter can fix by sending again (relay unreachabl
   assert.equal((await gate.decide(policy, token)).decision, 'allow');
 });
 
+test('local refusals: an expired genuine presentation is recorded; one that may clear on a resend (seen-store down) is not', async () => {
+  const w = world(); const b = directoryBackend();
+  // Expired: the presentation (300 s) lapsed while its challenge (900 s) is still live — final, so recorded.
+  let now = NOW;
+  const late = await gateOver(w, b, { nowSeconds: () => now });
+  const env = await late.issueChallenge(policy);
+  const token = tokenFor(w, env);
+  now = NOW + 400;
+  const expired = await late.decide(policy, token);
+  assert.deepEqual(expired.reasons, ['local verify: expired']);
+  assert.deepEqual(await late.challengeStatus(policy, env.challenge), { state: 'decided', decision: 'block', reasons: ['local verify: expired'], scope: 'none' });
+  assert.equal((await late.priorAnswer(policy, token))?.decision, 'block');
+  // RED: the seen-store cannot be reached — the presentation was not claimed; nothing is recorded, and
+  // the same token sent once the store is back is decided.
+  let storeUp = false;
+  const flaky: PresentationSeenStore = { claim: (id, exp, n) => { if (!storeUp) throw new Error('seen-store unreachable'); return createMemorySeenStore().claim(id, exp, n); } };
+  const gate = await Gate.create({ domain: DOMAIN, key: w.key, jwks: w.issuer.jwks, relayVerify: false, nowSeconds: () => NOW, stateStore: b.state(), seenStore: flaky });
+  const env2 = await gate.issueChallenge(policy);
+  const t2 = tokenFor(w, env2);
+  const down = await gate.decide(policy, t2);
+  assert.equal(down.decision, 'block');
+  assert.ok(down.reasons[0]?.startsWith('local verify: '), JSON.stringify(down.reasons));
+  assert.notDeepEqual(down.reasons, ['local verify: expired']);
+  assert.equal((await gate.challengeStatus(policy, env2.challenge))?.state, 'waiting');
+  storeUp = true;
+  assert.equal((await gate.decide(policy, t2)).decision, 'allow');
+});
+
+test('a state store that cannot record the answer answers 503, never a decision', async () => {
+  const w = world(); const b = directoryBackend();
+  const inner = b.state();
+  let failClaims = true;
+  const store: GateStateStore = { ...inner, claimAnswer: (n, a) => (failClaims ? Promise.reject(new GateStateError('write refused')) : inner.claimAnswer(n, a)) };
+  const gate = await Gate.create({ domain: DOMAIN, key: w.key, jwks: w.issuer.jwks, relayVerify: false, nowSeconds: () => NOW, stateStore: store, seenStore: b.seen() });
+  const base = await serve(gate);
+  const env = await gate.issueChallenge(policy);
+  const res = await post(base, tokenFor(w, env));
+  assert.equal(res.status, 503);
+  assert.match(String(res.body.error), /gate state unavailable/);
+  // RED: with the store writable, the same route decides.
+  failClaims = false;
+  const env2 = await gate.issueChallenge(policy);
+  assert.equal((await post(base, tokenFor(w, env2))).status, 200);
+});
+
 test('an unreadable state store answers 503 and admits nothing; RED: the same requests with the store back answer normally', async () => {
   const w = world(); const fake = new FakeGcs(); const b = gcsBackend(fake);
   const gate = await gateOver(w, b);

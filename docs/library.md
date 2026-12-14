@@ -29,13 +29,17 @@ With a shared store, `decide` finds a challenge issued before a restart or by an
 everywhere. A store that cannot be read or written throws `GateStateError` (the service answers 503)
 and nothing is admitted.
 
-An early refusal (the relay refused the token, the local verify failed, the two disagreed, or the
-policy changed since the challenge was issued) becomes the challenge's answer only when the token is
-proven to answer that challenge: the SDK verifier, run offline against the challenge and the Provian
-keys the gate holds, without claiming the one-shot slot, accepts it. A token that only names the
-nonce records nothing, so a stranger cannot close someone else's challenge with a bad token. A relay
-that could not be reached, a replay of an accepted presentation, and a token sent to another
-policy's endpoint record nothing either.
+An early refusal (the relay refused the token, the presentation expired, the two verifiers
+disagreed, or the policy changed since the challenge was issued) becomes the challenge's answer only
+when the token is proven to answer that challenge: the SDK verifier, run offline against the
+challenge and the Provian keys the gate holds, at the presentation's own issuance time, without
+claiming the one-shot slot, accepts it. A token that only names the nonce records nothing, so a
+stranger cannot close someone else's challenge with a bad token. A refusal that may clear on a resend
+records nothing either — a relay that could not be reached or is rate limiting, a seen-store that
+could not be reached, an anchor read whose RPC failed, a clock behind the presenter's — and neither
+do a replay of an accepted presentation or a token sent to another policy's endpoint. A state store
+that cannot record a decided answer throws `GateStateError` (503); as with an admission-log failure,
+a one-shot claim already made is not rolled back.
 
 ## Optional admission receipts
 
@@ -128,8 +132,10 @@ those headers are sent. `expires - created` is at most 60 seconds and the nonce 
   - a presentation: the signature is verified with the presented key. A token this gate already
     decided (`await gate.recordedDecision(policy, token)`: delivered to the return address first, or
     sent here before, while the presentation is inside its own deadline) is not decided again when
-    the request is signed by the key the presentation committed: an allow is reused, a block is
-    `403` with that decision, and nothing is claimed twice. Any other token — or the same token under
+    the request is signed by the key the presentation committed and the action class is still in
+    the mode it was decided under: an allow is reused, a block is `403` with that decision, and
+    nothing is claimed twice. An allow a gate-written approval admitted (`decision.approval`) is
+    single-use: never reused, and it opens no window (`windowNotOpened: 'step_up_admits_once'`). Any other token — or the same token under
     another key — goes to `decide` with the signing key's thumbprint (`request_key_unbound` /
     `request_key_mismatch`; a used token is refused). A genuine allow (never a monitor admission of
     what would have blocked) opens a window `{ thumbprint, presentation_id, handle, device_ref,

@@ -26,7 +26,12 @@ import { StandingFeedSubscriber, createMemoryFeedCursorStore } from '../standing
 import { FeedFixture } from '../illustrative/feed-fixture.js';
 import { DOMAIN, forgeReputationToken, makeIssuer, makePresenter, type Issuer, type Presenter } from '../illustrative/forge.js';
 import { establishedPresenter, freshPresenter, ILLUSTRATIVE_NOW as NOW } from '../illustrative/presenters.js';
-import type { Decision } from '../types.js';
+import type { Decision, EnforcementMode } from '../types.js';
+import { authorizeRequest } from '../challenge-response.js';
+import { forgeApprovalReceipt } from '../illustrative/approval-fixture.js';
+import { fakeRelayFetch } from '../illustrative/forge.js';
+import type { GateAction } from '../gate-action.js';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 const policy = requestBoundSession;
 const RESOURCE = `https://${DOMAIN}/gates/${policy.slug}/resource`;
@@ -74,7 +79,7 @@ interface Rig {
   readonly counts: { decides: number; claims: number };
 }
 
-async function rig(): Promise<Rig> {
+async function rig(o: { modes?: Record<string, EnforcementMode>; relayFetch?: typeof fetch } = {}): Promise<Rig> {
   const issuer = makeIssuer();
   const sessions = new SessionRegistry({ requireFeed: true });
   const feed = new FeedFixture(issuer, NOW);
@@ -82,7 +87,8 @@ async function rig(): Promise<Rig> {
     maxStalenessSeconds: 600, fetchFn: feed.fetch(), nowSeconds: () => NOW }).poll();
   const counts = { decides: 0, claims: 0 };
   const seen = createMemorySeenStore();
-  const gate = await Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW, sessions,
+  const gate = await Gate.create({ domain: DOMAIN, key: generateGateKey('k1'), jwks: issuer.jwks, nowSeconds: () => NOW, sessions,
+    ...(o.relayFetch ? { relayVerify: true, fetchFn: o.relayFetch } : { relayVerify: false }), ...(o.modes ? { modes: o.modes } : {}),
     seenStore: { claim: (id, exp, now) => { counts.claims++; return seen.claim(id, exp, now); } } });
   const decide = gate.decide.bind(gate);
   gate.decide = (...args: Parameters<Gate['decide']>): Promise<Decision> => { counts.decides++; return decide(...args); };
@@ -95,10 +101,10 @@ async function rig(): Promise<Rig> {
 }
 
 /** The relay's issuance after the burn (the fixture): a presentation that committed `requestKey`. */
-function issued(r: Rig, env: ChallengeEnvelope, requestKey: RequestKey, presenter: Presenter, facts: Record<string, number>): string {
+function issued(r: Rig, env: ChallengeEnvelope, requestKey: RequestKey, presenter: Presenter, facts: Record<string, number>, sessionContent = 'clean'): string {
   return forgeReputationToken({ issuer: r.issuer, presenter, nowSeconds: NOW, facts,
     challenge: { audience: env.audience, challenge: env.challenge, expiresAt: env.expiresAt as number, predicates: env.predicates ?? [], disclosures: env.disclosures ?? [], requester: { type: 'domain', id: DOMAIN } },
-    extraPayload: { request_key_thumbprint: requestKey.thumbprint, standing_handle: HANDLE, device: DEVICE, session_content: 'clean' } });
+    extraPayload: { request_key_thumbprint: requestKey.thumbprint, standing_handle: HANDLE, device: DEVICE, session_content: sessionContent } });
 }
 
 /**
@@ -240,7 +246,84 @@ test('RED — after the presentation\'s own deadline the recorded decision is no
   const token = issued(r, env, key, makePresenter(), GOOD);
   assert.equal((await gate.decide(policy, token)).decision, 'allow');
   assert.equal((await gate.recordedDecision(policy, token))?.decision, 'allow');
-  now = NOW + 300 + 61; // the forged presentation's exp is iat + 300; the challenge (900 s) is still live
+  // The forged presentation's exp is iat + 300; the SDK verifier calls it expired at exp + 60 (skew).
+  // The challenge (900 s) is still live.
+  now = NOW + 300 + 59;
+  assert.equal((await gate.recordedDecision(policy, token))?.decision, 'allow', 'one second before the verifier would call it expired');
+  now = NOW + 300 + 60;
   assert.equal(await gate.recordedDecision(policy, token), null);
   assert.equal((await gate.priorAnswer(policy, token))?.decision, 'allow', 'the answer itself is still on record for the page');
+});
+
+test('RED — a decision made under another mode is not reused: monitor admitted it, enforce now refuses the retry', async () => {
+  const r = await rig({ modes: { [policy.slug]: 'monitor' } });
+  const key = generateRequestKey();
+  const first = await r.bridge(RESOURCE, { method: 'GET' });
+  assert.equal(first.status, 200, 'monitor admits the bare request');
+  const env = await r.gate.issueChallenge(policy);
+  const token = issued(r, env, key, makePresenter(), { ...freshPresenter().facts });
+  const delivered = await deliverPresentation(env, token, { fetchFn: r.bridge, resolveHost });
+  assert.equal(delivered.delivered && delivered.status, 200);
+  assert.equal(delivered.delivered ? (delivered.answer as Decision).would_have : null, 'block');
+  // Still monitor: the retry reuses the monitor admission (and opens no window: it would have blocked).
+  const monitored = await signedRetry(r, token, key);
+  assert.equal(monitored.status, 200);
+  assert.equal(((await monitored.json()) as { window: unknown }).window, null);
+  assert.equal(r.counts.decides, 1);
+  // Enforce: the recorded monitor admission is not reused; decided again, the used token is refused.
+  await r.gate.setMode(policy.slug, 'enforce', 'pilot over');
+  const enforced = await signedRetry(r, token, key);
+  assert.equal(enforced.status, 403);
+  assert.ok(((await enforced.json()) as Decision).reasons.includes('challenge: already answered'));
+  assert.equal(r.counts.decides, 2);
+});
+
+test('RED — an allow a gate-written approval admitted is single-use: never reused, and it opens no window', async () => {
+  const r = await rig();
+  const key = generateRequestKey();
+  const presenter = makePresenter('wallet_aw_step_up');
+  // A tainted session steps up (the default rule); the gate writes the action a person approves.
+  const env1 = await r.gate.issueChallenge(policy);
+  const blocked = await r.gate.decide(policy, issued(r, env1, key, presenter, GOOD, 'tainted'));
+  const action = blocked.step_up?.action as GateAction;
+  assert.ok(action, JSON.stringify(blocked.reasons));
+  const receipt = await forgeApprovalReceipt(r.issuer, action, [privateKeyToAccount(generatePrivateKey())]);
+  const env2 = await r.gate.issueChallenge(policy);
+  const token = issued(r, env2, key, presenter, GOOD, 'tainted');
+  // Through the library: the approved request is admitted at the narrower scope, with no window.
+  const url = new URL(RESOURCE);
+  const req = { method: 'GET', authority: url.host, path: url.pathname, headers: {} as Record<string, string> };
+  const headers = signRequest({ ...req, headers: { 'provian-presentation': token, 'provian-request-key': Buffer.from(JSON.stringify(key.publicJwk)).toString('base64url') } }, key, { created: NOW });
+  const admitted = await authorizeRequest(r.gate, policy, { ...req, headers }, { nonceStore: createMemorySeenStore(), approval: { receipt, action } });
+  assert.ok(admitted.outcome === 'admit', JSON.stringify(admitted));
+  if (admitted.outcome !== 'admit') return;
+  assert.equal(admitted.decision?.approval?.request_id !== undefined, true);
+  assert.equal(admitted.decision?.scope, policy.stepUpScope ?? 'step_up');
+  assert.equal(admitted.window, null);
+  assert.equal(admitted.windowNotOpened, 'step_up_admits_once');
+  // The same token again under the same key, without the approval: not reused, refused.
+  const again = await signedRetry(r, token, key);
+  assert.equal(again.status, 403);
+  assert.ok(((await again.json()) as Decision).reasons.includes('challenge: already answered'));
+});
+
+test('an early refusal recorded at the return address stands at the resource too: 403 with that decision, not a second one', async () => {
+  const refusing = fakeRelayFetch(() => ({ json: { valid: false, reason: 'burn_not_recorded' } }));
+  const r = await rig({ relayFetch: refusing });
+  const key = generateRequestKey();
+  const env = await r.gate.issueChallenge(policy);
+  const token = issued(r, env, key, makePresenter(), GOOD);
+  const delivered = await deliverPresentation(env, token, { fetchFn: r.bridge, resolveHost });
+  assert.equal(delivered.delivered && delivered.status, 403);
+  const recorded = (delivered.delivered ? delivered.answer : null) as Decision;
+  assert.deepEqual(recorded.reasons, ['relay verify: burn_not_recorded']);
+  const res = await signedRetry(r, token, key);
+  assert.equal(res.status, 403);
+  assert.deepEqual(await res.json(), recorded);
+  assert.equal(r.counts.decides, 1, 'the resource did not decide again');
+  // RED: under another key the token is decided again (and refused as already answered).
+  const other = await signedRetry(r, token, generateRequestKey());
+  assert.equal(other.status, 403);
+  assert.ok(((await other.json()) as Decision).reasons.includes('challenge: already answered'));
+  assert.equal(r.counts.decides, 2);
 });

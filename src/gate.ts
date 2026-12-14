@@ -78,7 +78,7 @@ import type { DisclosureAnswer } from '@provian/agent-sdk';
 import { buildReport } from './report.js';
 import { captureAnchorObservations, anchorFetch, anchorReader } from './anchor-evidence.js';
 import { AdmissionLogError, publicPresentationKeys, sealAdmission, sealModeChange, type AdmissionLog, type AdmissionRecord, type DecisionContext, type RequestWithoutPresentation } from './admission.js';
-import { createMemoryGateStateStore, tokenSha256, type GateStateStore, type StoredChallenge } from './state-store.js';
+import { GateStateError, createMemoryGateStateStore, tokenSha256, type GateStateStore, type StoredChallenge } from './state-store.js';
 
 export const DEFAULT_RELAY_URL = 'https://api.provian.ai';
 /** Mirrors the relay: a token is checked inside ±60 s of clock skew. */
@@ -164,9 +164,16 @@ function presentationExpiry(token: string): number | null {
   return typeof exp === 'number' && Number.isFinite(exp) ? exp : null;
 }
 
-/** Local-verify refusals that do NOT become the challenge's answer even when the token is genuine:
- *  a replay means a first acceptance of the same presentation exists, and that decision is the answer. */
-const NOT_RECORDED_LOCAL_REASONS: readonly string[] = ['replayed'];
+/**
+ * The local-verify refusals that become the challenge's answer (when the token genuinely answers it).
+ * A genuine token can fail the live local verify only on what the provenance check does not repeat:
+ * time, the one-shot claim and the on-chain anchor read. Only an expired presentation is final. A
+ * replay means a first acceptance exists (its decision is the answer); a seen-store that could not be
+ * reached, an anchor read whose RPC failed (reported as an invalid proof) and a clock behind the
+ * presenter's (`not_yet_valid`) may all clear on a resend, so they are never recorded. Any reason not
+ * listed here is not recorded: an unrecorded refusal only leaves the page waiting.
+ */
+const RECORDED_LOCAL_REASONS: readonly string[] = ['expired'];
 
 /** What a requester's page reads while it waits: still waiting, or the decision. */
 export type ChallengeStatus =
@@ -348,7 +355,8 @@ export class Gate {
    */
   async recordedDecision(policy: GatePolicy, token: string): Promise<Decision | null> {
     const exp = presentationExpiry(token);
-    if (exp === null || this.now() > exp + CLOCK_SKEW_SECONDS) return null;
+    // Expired exactly when the SDK verifier would call it expired: exp <= now - skew.
+    if (exp === null || this.now() >= exp + CLOCK_SKEW_SECONDS) return null;
     return this.priorAnswer(policy, token);
   }
 
@@ -396,6 +404,9 @@ export class Gate {
         : issued?.envelope ?? (nonce !== null ? this.admissionLog?.findChallenge(nonce) ?? null : null);
       decision = await this.decideOrThrow(policy, token, opts, evidence, now, issued);
     } catch (err) {
+      // A state store that cannot be written answers 503 (the service), never a decision. As with an
+      // admission-log failure, a one-shot claim already made is not rolled back.
+      if (err instanceof GateStateError) throw err;
       decision = this.block(policy, [`error: ${err instanceof Error ? err.message : String(err)}`], null, [], null, null);
     }
     if (this.admissionLog) {
@@ -499,7 +510,7 @@ export class Gate {
     if (!local.valid) {
       const replay: VerificationRecord['replay'] = local.reason === 'replayed' ? 'replayed' : 'n/a';
       const verification: VerificationRecord = { relay: relayStatus, local: 'invalid', onchain_checked: false, replay };
-      if (NOT_RECORDED_LOCAL_REASONS.includes(local.reason)) return this.block(policy, [`local verify: ${local.reason}`], null, [], null, verification);
+      if (!RECORDED_LOCAL_REASONS.includes(local.reason)) return this.block(policy, [`local verify: ${local.reason}`], null, [], null, verification);
       return early([`local verify: ${local.reason}`], verification);
     }
 
@@ -567,8 +578,10 @@ export class Gate {
       }) : undefined;
       stepUp = { device_binding: true, gate_approval: true, scope, reasons: evaluation.stepUpReasons, ...(action ? { action } : {}) };
     }
+    const approvedBy = evaluation.steppedUp && approval?.ok === true ? approval.request_id : null;
     const decision = this.render(policy, now, {
       decision: evaluation.decision, would_have: evaluation.would_have, reasons: evaluation.reasons,
+      ...(approvedBy !== null ? { approval: { request_id: approvedBy } } : {}),
       presentation: {
         id: view.presentationId, tier: view.tier,
         presenter: { address: view.presenterAddress, wallet_id: view.presenterWalletId },
@@ -595,7 +608,8 @@ export class Gate {
    * token sent again gets it back — ONLY when the token is proven to answer this challenge.
    *
    * The rule: the token is the challenge's answer when the SDK verifier, run offline against this
-   * challenge and the Provian keys this gate holds, without claiming the one-shot slot, accepts it —
+   * challenge and the Provian keys this gate holds, at the presentation's own issuance time, without
+   * claiming the one-shot slot, accepts it —
    * Provian's signature over the presentation verifies, and its nonce, audience, requester and
    * deadline are this challenge's. Anyone can write any nonce into a token; only the relay can sign
    * one, and it signs only for a presenter who burned against this challenge. So a token someone
@@ -603,23 +617,31 @@ export class Gate {
    * challenge stays open for the presenter it was meant for. Racing a bad token at a live challenge
    * therefore denies no one. To record an answer first, a stranger has to burn and present against
    * the challenge — exactly what answering it takes at all, and an addressed challenge refuses even
-   * that presenter. A refusal the presenter fixes by sending the same token again (the relay could not
-   * be reached) and a replay of an already-accepted presentation are never recorded here.
+   * that presenter. A refusal the presenter may fix by sending the same token again (the relay could not
+   * be reached, or a local refusal listed outside RECORDED_LOCAL_REASONS) and a replay of an
+   * already-accepted presentation are never recorded here.
    */
   private async recordEarlyAnswer(token: string, issued: StoredChallenge, envelope: GateChallengeEnvelope, now: number, decision: Decision): Promise<Decision> {
-    if (!(await this.answersChallenge(token, envelope, now))) return decision;
+    if (!(await this.answersChallenge(token, envelope))) return decision;
     await this.state.claimAnswer(issued.envelope.challenge, {
       v: 1, nonce: issued.envelope.challenge, token_sha256: tokenSha256(token), decision, answered_at: now, forget_after: issued.forget_after,
     });
     return decision;
   }
 
-  /** Whether `token` is a genuine Provian presentation answering `envelope` (offline; claims nothing). */
-  private async answersChallenge(token: string, envelope: GateChallengeEnvelope, now: number): Promise<boolean> {
+  /**
+   * Whether `token` is a genuine Provian presentation answering `envelope`: the SDK verifier, offline,
+   * claiming nothing, at the moment the presentation says it was issued (`iat`, under Provian's
+   * signature) — so a genuine presentation that has since expired still proves it answered this
+   * challenge, and nothing about the present moment is needed to prove where it came from.
+   */
+  private async answersChallenge(token: string, envelope: GateChallengeEnvelope): Promise<boolean> {
     const noNetwork: typeof fetch = async () => { throw new Error('the answer check reads no network'); };
+    const iat = compactPayload(token)?.iat;
+    if (typeof iat !== 'number' || !Number.isFinite(iat)) return false;
     try {
       const r = await verifyPresentationToken(token.trim(), {
-        challenge: envelope, jwks: publicPresentationKeys(this.jwks), acceptOnce: false, requireOnchain: false, nowSeconds: now, fetchFn: noNetwork,
+        challenge: envelope, jwks: publicPresentationKeys(this.jwks), acceptOnce: false, requireOnchain: false, nowSeconds: iat, fetchFn: noNetwork,
       });
       return r.valid === true;
     } catch {
@@ -665,7 +687,7 @@ export class Gate {
     decision: 'allow' | 'block'; would_have: 'allow' | 'block'; reasons: readonly string[];
     presentation: Decision['presentation']; predicates: readonly AnsweredPredicate[]; disclosures: readonly DisclosureAnswer[];
     standing: Decision['standing']; verification: VerificationRecord | null; view: VerifiedView | null;
-    scope: string; binding?: Decision['binding']; step_up?: StepUpRequirement;
+    scope: string; binding?: Decision['binding']; step_up?: StepUpRequirement; approval?: Decision['approval'];
   }): Decision {
     const mode = this.modeOf(policy);
     return {
@@ -680,6 +702,7 @@ export class Gate {
       scope: d.scope,
       ...(mode === 'monitor' ? { link: EARN_RECORD_LINK } : {}),
       ...(d.step_up ? { step_up: d.step_up } : {}),
+      ...(d.approval ? { approval: d.approval } : {}),
       ...(d.binding ? { binding: d.binding } : {}),
       presentation: d.presentation,
       predicates: d.predicates,

@@ -40,7 +40,7 @@ import {
   type Ed25519PublicJwk, type SignedRequest,
 } from './http-signature.js';
 import type { SessionWindow } from './sessions.js';
-import { decodePresentationToken } from '@provian/agent-sdk';
+import { compactPresentationToken, decodePresentationToken } from '@provian/agent-sdk';
 
 export const PROVIAN_CHALLENGE_HEADER = 'provian-challenge';
 export const PRESENTATION_EXTENSION_KEY = 'provian-presentation';
@@ -133,6 +133,18 @@ function presentedRequestKey(req: SignedRequest, token: string): Ed25519PublicJw
 }
 
 /**
+ * The request key a decided presentation committed: the verified thumbprint recorded with the
+ * decision, or — for an early refusal recorded before the extensions were read, which the gate records
+ * only for a token proven to be Provian's answer to the challenge — the thumbprint in the payload under
+ * Provian's signature (the compact form carries only that payload). Null when none was committed.
+ */
+function committedThumbprint(recorded: Decision, token: string): string | null {
+  if (recorded.binding !== undefined) return recorded.binding.request_key_thumbprint;
+  const payload = (decodePresentationToken(compactPresentationToken(token.trim())) as { payload?: unknown } | null)?.payload;
+  return isRecord(payload) && typeof payload.request_key_thumbprint === 'string' ? payload.request_key_thumbprint : null;
+}
+
+/**
  * Authorize one HTTP request for `policy`. Returns either `admit` (serve the resource, sending
  * `headers`) or `respond` (send `response` as is).
  */
@@ -179,12 +191,13 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
     // The signature verified under the presented key, whose thumbprint is the keyid. A token this gate
     // already decided (its app delivered it to the challenge's return address, or it was sent here
     // before) is not decided again — that would refuse it as already used. Its recorded decision
-    // stands for the request signed by the key the presentation COMMITTED (the verified
-    // request_key_thumbprint recorded with the decision): never for another key, never for a token
-    // the gate did not decide, never after the presentation's own deadline, and nothing is claimed
+    // stands for the request signed by the key the presentation COMMITTED: never for another key, never
+    // for a token the gate did not decide, never after the presentation's own deadline, never once the
+    // action class's mode has changed since (the decision was made under another rule), never for an
+    // allow a gate-written approval admitted (that approval is single-use), and nothing is claimed
     // twice. Anything else is decided afresh (and a second decision of a used token blocks).
     const recorded = await gate.recordedDecision(policy, token);
-    const reuse = recorded !== null && recorded.binding?.request_key_thumbprint === keyid;
+    const reuse = recorded !== null && committedThumbprint(recorded, token) === keyid && recorded.mode === mode && recorded.approval === undefined;
     const decision = reuse ? recorded : await gate.decide(policy, token, { requestKeyThumbprint: keyid, ...(o.approval ? { approval: o.approval } : {}) });
     const headers: Record<string, string> = decision.link ? { link: decision.link } : {};
     if (decision.decision !== 'allow') return refuse(403, decision.reasons[0] ?? 'blocked', decision, headers);
@@ -194,12 +207,14 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
         decision.binding?.device?.bound === true ? decision.binding.device.device_ref : null, now);
       if (ended.length > 0) return refuse(403, ended[0] as string);
     }
-    // A window opens only on a genuine allow (never on a monitor admission of what would block).
+    // A window opens only on a genuine allow (never on a monitor admission of what would block, and
+    // never on a step-up a single-use approval admitted).
     let window: SessionWindow | null = null;
     let windowNotOpened: string | undefined;
     if (decision.would_have === 'allow' && decision.presentation) {
       const blocked = gate.sessions.windowsBlockedBy();
-      if (blocked) windowNotOpened = blocked;
+      if (decision.approval !== undefined) windowNotOpened = 'step_up_admits_once';
+      else if (blocked) windowNotOpened = blocked;
       else if (decision.binding?.standing_handle == null) windowNotOpened = 'standing_handle_absent';
       else {
         window = gate.sessions.open({

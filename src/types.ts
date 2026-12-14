@@ -194,6 +194,9 @@ export interface Decision {
   readonly scope?: string;
   /** A `Link` header value to send with the response (monitor's invitation). */
   readonly link?: string;
+  /** Present when a gate-written approval admitted this step-up. Such an allow is single-use: it
+   *  opens no bound-session window and is never reused for a later request. */
+  readonly approval?: { readonly request_id: string };
   /** The request key, device and session facts the decision read (absent when nothing verified). */
   readonly binding?: {
     readonly request_key_thumbprint: string | null;

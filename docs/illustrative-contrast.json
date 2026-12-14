@@ -7,7 +7,7 @@
   "gate_public_jwk": {
     "kty": "OKP",
     "crv": "Ed25519",
-    "x": "srp3ofkNCM67bVl6N0S7wI_IysEFXrEjOeHHT0aqoMk",
+    "x": "P660act2Opjz8RaF0gfEM6oJTq1G7BVFRCmSdTk1H0Q",
     "kid": "gate-k1"
   },
   "issuer": {
@@ -52,11 +52,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "147f98ec1453f183142d3092b6640004a4edb6530e19fa3f6b7ea2eebff1c76d",
+            "nonce": "5e88a8584a206fa846d12d5cc9d8867bde962070093114b7e22cce91f9a23c7f",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "6a2AS7mkbvLcHq8xSTxPn-nGFYV2v_g3XlgO5tDfl6pHZLaMye-Q2TJDQD5Ym-jnpzyZKtKrXPJoN1wOemrTDA"
+            "sig": "_tX6ai9VA-Czj3CTJ9TvZD94oW1zSBLa0VpXPbnyK10rVqAnHdEuzbyMek4o7PnooTmcRBVscMEO52eOSE_FBg"
           },
           "presentation_id": "c501da23843e134f56a85875d90c5cff48312a0e52389bb2ca19126b963bcf20",
           "burn": {
@@ -469,11 +469,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "8cc30ea141a10db7601f6703b053b5931d9c36c288e90f4dc5fd07535e1de8d7",
+            "nonce": "4f462286803ffde485bb5f7be047eb904fecbd931b9700479c544947ba93cb57",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "LuJL-YqyoneMpk-JM-rSlMe61_fnutwACjdMUA5ukzk2XTsB_-AaAXcApN2qwxsJdPnxPN2i8qpm0iGtz9tKBg"
+            "sig": "moN_BE9POyFVlbwPxTf5R4_Kuirwf6-HE5VxJS1NFgIb9_1BzaId87oHEQL7ENo7ZtEvYtbqUmFT8KPoHdLYBA"
           },
           "presentation_id": "026273fa9f355f9dce134386b747f6752cc8e07292f47487fe652a02d0302b56",
           "burn": {
@@ -928,11 +928,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "2f96645c81fde0159e6b983ba4862b1e0dd5d5867dbced4bbf2c64694bb89aa7",
+            "nonce": "4acddd5c25464e015dc10a59efc68168b593cf740cf120486b297af171317b01",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "fbMb6Er-oH8iRs3bnsxRkK9f8WDEEzSOXNcN6-qeQ1HRDVgrUuS8IAp0X5hVfby1cHxZ3LVF1hYSzm_2D2i_Cg"
+            "sig": "TLUV0s0H7yIHJJfTY2Ni8QBFiGwO_ZXTPAQRerxScgmaV13du00g6-kGk3J_5T1Z_fEEbprxoUY4I1ZcsDaqBQ"
           },
           "presentation_id": "2ee16c0195881d1061e3e95ebf089a8b453fdde89a911e21c6204d1df71c2f07",
           "burn": {
@@ -1335,11 +1335,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "3050cd9b2261919bb2ac433b6b929bcd677e0985fca0bd55f35c40b4d2a3344e",
+            "nonce": "c554d6f43d36f37aec877fc5a132964c69816349470ae64bfac469059f1ed06a",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "Cx7UaPCd3Kv942BtqxkwiXRwtWskNq-HuLwKgPSpofFPZ1WiXoSBckeTVxraVUfmt6qXAzQBhVIyBweLNQYeBw"
+            "sig": "XKa9z1Q9nLP0zxSozmwXeTZ50JVuRMe0_75gZiC0WCB4kGe0ywj-QiZ-7i7s-UQfRuAeN2qKUiMgh-28vlrRAA"
           },
           "presentation_id": "d47e613b1159d8168d2e8d7c12efcac101a023712a844f4a64c66bd165821be3",
           "burn": {
@@ -1787,11 +1787,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "bd9e76d7553d1d70e982a6f7b82dbfb8c55ef3984e9052517d366269c44c8ed5",
+            "nonce": "9a66e45ffc107844a1c59cb7c990d2cc903fd48b25ac388672f04ffdf52c22cd",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "iylH42MqxJxCzKvyVeuyi5UuCZGPwOIQ8TTrUS2zyWI1ZYMww8YXqHAVKZLOOMcZrBznO18nY79r0A3xPjTLAQ"
+            "sig": "ZQdNjr6kg0qyzKei9wC5uYKxWDl1Vn0jh2XP0Yi5JAXp855kh5mmG4h23yqPSwh70mSPJsvNaPqg-m1gZW0gAw"
           },
           "presentation_id": "8e811661241cd4d5ed3023333fd6af7e0f647d18c711588c4973b6b1601a1b90",
           "burn": {
@@ -2205,11 +2205,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "91e86e0830e64f557a74f6ec50a97f5ababf4a794f232f9b61a3718dbec06cfc",
+            "nonce": "0ff2a229fe22f7c49de9b60d3a5ecc32906bace8957e66bba046e5fbb663d488",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "m8MfeezqAz17Sb8dTI50Nper_GRWlrDVhWIbID9GdK1L93fEEZuBmxKtsPiwWCm-ciCg99iKxt7RLm7SbawcBg"
+            "sig": "-9hXPwvr6sRtwmRgkn6xvn0CJ0JQQb9AYL3PYcD_g37bqAaDQvQPxn8aAC2e069yHIETe8apuayy-9qV0kMADw"
           },
           "presentation_id": "664747b21ebd55e52da1cc653e13c50f6b8f9956fda4087bbd454118d88da392",
           "burn": {
@@ -2650,11 +2650,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "3a31033de12a7bf1c7eaf241a8277d0eea0926d63e534342e727abac1ade7f90",
+            "nonce": "7deb3f3bf9cf5a5c3921c0ca95893391b0060cf9be566e8a4bb9b62e3f1455c8",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "PL_bzLbVWj43QZES5VWz9aBu5eCPciG7b4iiEFYtDqORPnb3HGoOF-nFZepabcY9qwR7HVEfXf_qePOyPXXaCw"
+            "sig": "ohufJyvpJPx5jkFCvVnr8yb0De06I9LoZilKlxt_Q67_n2Gyzjelw-DY2CxQ6UfhkWUNkmjs3dXDbW3jHX8lBg"
           },
           "presentation_id": "b9f672c99416098b49e73ce5e74c96f98d61ed191613b47f34cbdbbe2ddeff24",
           "burn": {
@@ -3074,11 +3074,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "f9bde645a76025e40385c68166d1a35908346454f15de68e8a8a04f6e64bb5b7",
+            "nonce": "dd6aa1ce0abf0711798150145c4448da218eb20acb1ce40a826aa351aeb87128",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "DRcDGLD1bHHulUa2ki8_2QiqGM7aC01O5XceNKaU9CENgN6QaagJdVblBIG2vMIl73LtxgxrcY7jmosz_DT9Bw"
+            "sig": "hpmtl3y-asUrqc5ixSqBVsacsxySO9Vce1Dphn3mx2sEywEAxII_n3liJMrCqfWSx9RxtB77GxvxP87tqmhsCw"
           },
           "presentation_id": "534130238283a6ce3f7b99c52814b2785212768afcc422d0b2f24427d7118eba",
           "burn": {
@@ -3534,11 +3534,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "4ffcbc2310ae204b0f2fedb4097afe2fbcfc14f4a3ea32d9cbc57f2a356f28e4",
+            "nonce": "8df9a8a8c645fabbbeee52c75ac2c8069d833a9d67dd7625cc5eb4d9476c3937",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "EeRDbj2msrOCOC5hsEZaiuFewEwHMcvWnssKI-pvBJbKZywNKDfcxWA9XAxZSmzE3Wee_s6c_tCjJhZc7kkJCw"
+            "sig": "OSNjr0ToV3OQDzdEs9V41Nbs2b6qc6seGZUpLMJQomp6cRGnPoPKvv67yRSfLzUptVa0_v87HTF7ukrXDBs9BA"
           },
           "presentation_id": "b87b5177f985ebcf005e6c88e5acc72bfb96c8a6b719225bc3e0b294b5662c58",
           "burn": {
@@ -3932,11 +3932,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "678b5cc56dbf0164dab26c39980f7887d92f216ec359f20ff3c02df621ed2ab6",
+            "nonce": "b1b9eec8208cf5288377e40e444555f0c2529b54d11a02b6d34706ba4282a354",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "BZ1EUvrL089fQI1oobqUxFGdprl0unOAo_Os68XjrJiognBC1v5_iEQQeyZV6flNQ-RUixI9l9GcziM8RNxlDA"
+            "sig": "yxDMxtpp61wkEalEPzfN-yF9FnTNxrQDOHnMNEkP0xA8TiDmn7Zfq9r_Q2HGANagLxbMm0hgOJNM_0R7q_D6Dw"
           },
           "presentation_id": "baaed684856c334b286a64bd0c7d73ebb2fd60aa8e23ae9a7b443c20fd0105cd",
           "burn": {
@@ -4403,11 +4403,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "c64b4c0e43fd337d5d5c84cf6ccf80b93d1e1d114ca4e4791c53acd8cd3ce4ab",
+            "nonce": "f4580f406f9007bb8561144f31995ffe25e00ad063145a949a305564cdbe4fde",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "EjOO7dqch3qS1bB2ZwgbdXXBeJ_LLoSCd2gjJ0PS4Jdzl3PNrKXL4T7MByZixlGDm_fO7FIPf2df6XqQxESVCQ"
+            "sig": "dbGToLPChC7KeDyZwU2b1wSafOncMzYFV1HZmWacUalWTeZPB1H7pUQt7-M5IIS5cJTj6oAc9T_anEB7a4GqAQ"
           },
           "presentation_id": "ff1bb38c791563409871038b3c9c620f3bf47bec7f519127604b74eebf8c82f3",
           "burn": {
@@ -4819,11 +4819,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "3d9d9ecb46f38c4c7a0a0c59c90c58b9ebb657702a107d480c437702bacbde5c",
+            "nonce": "12ad335100aa93a6e201b1a4107871f4f63b2b4bf779d457065c9048c3cc5429",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "U9KWAXNQkAukiAYUxRY1vDhSiC7V34ZHc0qHdNAUiACKWUW-aZTaDQIbsEMV-kjV_nkV-ZrnxeRLX6dF4iqBBQ"
+            "sig": "Rv8xDC3Hu52FRrNmrxrjJhshI5l_nk6mb5nC1vFkW0KlRAYYGy61tBcAlwZFF12VqUe3FHE8m4wfNQe-f4tFBg"
           },
           "presentation_id": "5b9097db83c6989fcbd00e7f4cf67b9a14539dfe3764ef00492e0d1c446f4394",
           "burn": {
@@ -5607,11 +5607,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "f1f4edc2e6d14115f89a8331e762fe1a84afaa143cd6fd6987acfa47aa7533d5",
+            "nonce": "c9328df03349674c2500a1698ff1db19af916e4a6983d5c22e599e481cde5835",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "XQSAOJDT4MTsN8k_kFyQ17F1-Rl8Y-tfZpFN9FYjmFKKv8wvsjh8ZbnrUFR9yl8GxgT0VtfoQjs7_Aj4XZXiBg"
+            "sig": "VASZeM7iVQ1STb16cjjzPG255rwE7XpJC0KqYxDcmjLRH5ppZsZhDW211j5-sC_OjzX2HbLxgmdFz1De5SvPBA"
           },
           "presentation_id": "e73455814cf446cd0a7cd0b2e4d4420aab66d73d36b3d69c9931ad633a54014a",
           "burn": {
@@ -5994,11 +5994,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "31a3a7069bf9bda128a8415e2ff08acea3042604125e02ee470fe55f1f39a5a1",
+            "nonce": "8f4736ad3b66f68932a329eb16cf71a76cec1e90efee1443d44281defeaca595",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "QKg3tsETvdOVdD4VRVDaCCPXJO1OUzOJDdmjQLcnBQJAlzE3lykXwawy5Srp3Zrgxn9Z6VBHAh70Ehe7rtwLBg"
+            "sig": "55nyaLTjGvhwOMnYQiiBtB7LP9cSf7eRTDoPJ_h3ojLSuzllBvLjfKDV9ltiT_JDS8fum-7PqyUlcfVxlKsaDg"
           },
           "presentation_id": "898c2c863390fddb3bd2b88698dc8033e9c8577ecff7edcfb219c5948830da19",
           "burn": {
@@ -7088,11 +7088,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "ded55e0083555bc4c2dc15f84fd09016aeb6596b2067a744bba29d6fa692b16b",
+            "nonce": "8ac4ef0002f64c2cd3d7dc65a4efe839219c39507b271aceb2b320bd84aa7f9d",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "1PvUGzSPBCJUJ9EoyTO75LmjZioAzraeeSxeUBQXHcH46GuF20BiKf763epuDsaa6lpqsh8wdD7sdvgVwacwBw"
+            "sig": "F6nZ4opeERUdvSPLxjNSAOkLvzoowSmEXYln7WwalkrW86Ipx1GmHOb1NFGSBkfayzCQTvXnKhHQANOu3UCNAw"
           },
           "presentation_id": "ea493eadec476a3918d3e233fc227287f49254b82f8c9e9f9351230c8d3c1b73",
           "burn": {
@@ -7491,11 +7491,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "1010908911a3997cd00c572211fafffafd7f96fe9a4e6aebef37e485430734e3",
+            "nonce": "0f3b00e1d37c15671752102c616a7b869c0b082c7b9dddaf8e3bbd32b665906c",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "bRA0IH0izBgWR9YHfWBZScbi-8xf4xKkVEnVcYtbOR_JS6bNYWI42IAb2LSumX7MjJbWmWYuB2xVlJiVDopXCw"
+            "sig": "9Z1evy7aAT3SSwNpVXk0Ws42iKbS566g35kZQueKNpM6bEc-gaZc7Gf15eZ8NjgySmaSCGbW29DJk48qI1grCg"
           },
           "presentation_id": "ad608b113996cc2785e8fbdee57049de0a935addf2040d25ad1021fb884108d4",
           "burn": {
@@ -7551,10 +7551,10 @@
                     "wallet:wallet_h_illustrative_treasurer"
                   ]
                 },
-                "nonce": "b39c0d4f428453259a4265bdbb142296d56eba36241875f5f1fb9f75d80621f5",
+                "nonce": "5d925da230d4fff0ecb2a326d6ba627c69dfe0d7f5c172ef8538ca3be2c0f539",
                 "iat": 1791590400,
                 "exp": 1791594000,
-                "sig": "PVZeJW1YJXKA-5nTBg9ympsyNvk-kfeO8K-FUyGpKZotoUC4B4gZpM0OQn5ayfOk4wdc8yb6Uhcs5OscjqW2Cw"
+                "sig": "V5h-jkQMhslTVy4bOGCwmao4enzi5-fKf43lTvePCh8DpfqAG6erzRBCaLCEt53XJ1yyQS4rOKarTgdwtleLBw"
               }
             },
             "binding": {
@@ -7985,10 +7985,10 @@
                   "wallet:wallet_h_illustrative_treasurer"
                 ]
               },
-              "nonce": "b39c0d4f428453259a4265bdbb142296d56eba36241875f5f1fb9f75d80621f5",
+              "nonce": "5d925da230d4fff0ecb2a326d6ba627c69dfe0d7f5c172ef8538ca3be2c0f539",
               "iat": 1791590400,
               "exp": 1791594000,
-              "sig": "PVZeJW1YJXKA-5nTBg9ympsyNvk-kfeO8K-FUyGpKZotoUC4B4gZpM0OQn5ayfOk4wdc8yb6Uhcs5OscjqW2Cw"
+              "sig": "V5h-jkQMhslTVy4bOGCwmao4enzi5-fKf43lTvePCh8DpfqAG6erzRBCaLCEt53XJ1yyQS4rOKarTgdwtleLBw"
             }
           }
         },
@@ -8010,6 +8010,9 @@
             "mode": "enforce",
             "would_have": "allow",
             "scope": "release_this_payment_once",
+            "approval": {
+              "request_id": "apr_illustrative_payment_two"
+            },
             "binding": {
               "request_key_thumbprint": null,
               "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
@@ -8370,11 +8373,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "4997ada6670546aea9ed5a915d55acb3f52e6e1a26f5ff52a6744a92c0efa327",
+            "nonce": "56a62731aeead7af6518c7783808a21d2b97f5d53439db803a94a4d241693196",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "gkclgrN_8cBVhMsv74askyaNTSEJ5MFesc1d-RsnPDVGf1wgUUFhRv0IvwhAtrbYASHQFPFdsqo1Ix5ow4JxCQ"
+            "sig": "Wup6dCFu1ejq7Ag5EzzQ6U1m_cFzYDSS0z9Gg3rLHRC1epO5Izfi3yl7Mf2-QyOGFuQ9QVUeQ5VltuO4NRpVAg"
           },
           "presentation_id": "537e3e7b9c5d9c4ed807879f624d0d5fd204ad485eaecdd19ccb957cc4135899",
           "burn": {
@@ -8764,11 +8767,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "913b9014118a834c7432348aedc853a4be24d8c5f925b612f782f62bf1f0c139",
+            "nonce": "9970c6fadc183ed404bd2ad977a56ab008222af66df5890963e81f64b6dc648c",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "P1yU6SNgJcvgR_uNWcmDt1gwnpQVG4P8-iH2n67GdDDJJpnte8gks1PU4vgEb5b8I1EAU4Zl3ZMgyoR68Zb1BA"
+            "sig": "Lr2SlgLfF5vT2yXkRjmP6-GDccuRaGpYuODAqNLrE18CMJvojsK5XjUgWAFeRjThppceV-fMUUM7oEepDgdgDA"
           },
           "presentation_id": "25c446c66f41a9c1ad25b3b0dc201a9a4c89324ef2edb38321b5578e100a72bb",
           "burn": {
@@ -10175,11 +10178,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "8857c1bca28e1e97907f132d677ab959e3be1aa08f7982ade0da551cc9c7ce92",
+            "nonce": "3aa57b72719b1429a9a35718849cda215e8173054030703b2ef71c5fa652dc06",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "m1xDALx9oO_rtr0_7S4bgz92zTiWObBIG5WbS_c2nKtpitpyqmnLwr5lP3nhcG8DuIt0KpuxpECc5mLr4pJqDg"
+            "sig": "kkcFtFu48r1u04Xc2Mom9CftGaWhQO3fqjT42VWph53yxfNuIavQ6yWjWt2JFpyiWklElC9CrlXi9Bkn3g71Bw"
           },
           "presentation_id": "cc87aca289b5f64a4e3f788abb1ce780fac094b4ec789faf4f96abd84b1b06cf",
           "burn": {
@@ -10562,11 +10565,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "73914b27dcbf1cd99de3634aef279252066e9671e77e5b119f19d997ea0983b3",
+            "nonce": "5de1a6a66126dc79f5de968f996979fbb3152c8a099b6f84739d53fa0521c251",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "Grbcri_1qCN4Yfkp-SCTzmi-3-MtZmwEeVrkhatx4fiHr3LQDa_JxZAuThMyhm12-Q5LrX45AVB9qrzPr4Y-Dg"
+            "sig": "LxBnNdAxgswHvTrAIHqxOyYhToZ7LUKbews7bIguKGQrsYoGtrrd3DIfSgaORlTc9ZKrL9SEdexoSFVMvX_EDg"
           },
           "presentation_id": "da3a8015b6cba8baa746680526b12c7a542803e8002f31b59c0178b2e7706c92",
           "burn": {
@@ -11024,10 +11027,10 @@
                     "linked_human"
                   ]
                 },
-                "nonce": "0deb52ad90cb487010fe61505c666d2ff70b712dffa8fd10fe6f20a1363b5bfa",
+                "nonce": "3c4ed2feb6e0ee43df64b716b7ee1e807027f26ec79a6024fd1f133736d9fe08",
                 "iat": 1791590400,
                 "exp": 1791594000,
-                "sig": "CJ2QK3CitBfOt4EW2sQfyC4CApe-kWKysPFC00W5PpBt_7DYwVER2f65AEH5wdrTayvtN13jYKg9DzTd7i1vCg"
+                "sig": "3R3y5m3ulsQbrrIXyDBjoiUrg_uWIuuR82RqkJO0PibiBSxmjL8eX3v06XRWnmptwUOZxjO7-mhARicanxWRCw"
               }
             },
             "binding": {
@@ -11370,10 +11373,10 @@
                     "linked_human"
                   ]
                 },
-                "nonce": "663879f694362d59f48ee278f3f115b89257f25110ce141671653e5a77842d58",
+                "nonce": "9c615d0aa84b9aa8c44a2bbdba4be9f9142bbadcca20e0e887b8ab5ba1c85af2",
                 "iat": 1791590400,
                 "exp": 1791594000,
-                "sig": "JOc4mRPvh476wAJ_BdvWtXkeBWtQMNZwmC1QaEVK8QptA42aEkrTgmB12y1P9l4N0ry26bQoqaL9zixnhpKVCg"
+                "sig": "eXJthFvEAxkVDFIoJ6PT5COj3ax_XR0zgPihmKrJwE3W0yURKcJCX6rAEEs4ycf59SYxPBAMmD-58DRKEZd8BA"
               }
             },
             "binding": {
@@ -11684,6 +11687,9 @@
             "mode": "enforce",
             "would_have": "allow",
             "scope": "apply_this_change_once",
+            "approval": {
+              "request_id": "apr_illustrative_session_change"
+            },
             "binding": {
               "request_key_thumbprint": null,
               "standing_handle": "d6JoQNpUokUYTkLBN9fNCfyPuF2nEw2n_Vx9lb0Xm4I",
@@ -11994,11 +12000,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "88bcaeaa7d12b68f455ac791b4500bcf316a0667f1d188dd35395d4912508b3b",
+            "nonce": "f80b059a9f22f839287112fb854c6b8a3faa69cd388492d256c35668a82dec7d",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "WIOOhmEFBK8wnKHsmhSPzACSHWT7O2-dtuhOjnwlar2o7j90uhwpodJenrYUvDEAa8X85q_TevJUNqPDmkkYAA"
+            "sig": "QkIFcmp7NRnS5pNGDqZZDmY3y0oP7FnBuoPWIm4seYf0wjEtnH_Qx123YMMhof7hA_TNbjocx5y3WC6UQPPrBg"
           },
           "presentation_id": "a4889e711d35352aa74a77e9df95be47aff44b5e37b0e617b1618c958f952c48",
           "burn": {
@@ -12381,11 +12387,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "9a4b419604c6f64ad3abbcf51a4e990c25372e4d2e7ac3fb6f3a36d2335c15f0",
+            "nonce": "c1cdc64d5ff10c4361d5464898cb187b5d82feadf5006559daacd5bdb10c9e45",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "Rtx_x4OFyHnsuqAh-pvXElG3PfFfOWHEMnhMQzOMedwsD1u3QLvfz_eRVVyeT-LzyR9CZgEa-HdgZKy7xSoqDw"
+            "sig": "-Vg19eUZmscezJUqsR42qXnzxNwItG68CcEm_fmgj5qewB0aZPoJTXuaF15OALOeyoCtg1iULedxl8lt_LHtDA"
           },
           "presentation_id": "c7693cc217d7a8ca64eb73260a5c389e636df21f17ce7d553c4979b9c7871f56",
           "burn": {
@@ -12807,7 +12813,7 @@
               "presentation_id": "c7693cc217d7a8ca64eb73260a5c389e636df21f17ce7d553c4979b9c7871f56",
               "outcome": "completed",
               "occurred_at": 1791594000,
-              "sig": "6qJpdtXYBlvHS71S482ALUWZRYxbjdpxgmRuA4Hm6AZfVYjyQmlQnFgffi9inVx1yqRdR7hOGHsqPNEto0DIBQ"
+              "sig": "KG7wdef_VAmGJle9rMM9_1HbcZq42_9KWSbXQxrLOGpDdJjOtIlO_lmYlRr8W9FXdUQMo9vbCYQSFLDSAa-GBA"
             },
             "status": 201,
             "response": {
@@ -12831,7 +12837,7 @@
               "outcome": "exceeded_scope",
               "occurred_at": 1791594000,
               "detail_sha256": "sha256:a0f5448dd0903281aea85f49c9b1acc512f4d27a46192f89847182c3d0a8ecb9",
-              "sig": "tkex_VyuabOqfTaOLWTWfZfW3VS5dhtbCUlznmsDdkPeWej7pAYCn2F50LrkPupXcqU0r2yIC2zHd83cfYpkBw"
+              "sig": "bOH27PTqSMnmYhgRc1tkNMeJMXMP52xqi8xyUBHZpbkQndyYpgBKfVFctUolIrQwDrCKDP1hDfKi3QbKtAgmBQ"
             },
             "status": 201,
             "response": {
@@ -12854,7 +12860,7 @@
               "presentation_id": "c7693cc217d7a8ca64eb73260a5c389e636df21f17ce7d553c4979b9c7871f56",
               "outcome": "paid",
               "occurred_at": 1791594000,
-              "sig": "BMT9lZMR4sHqut14mTNmVuGHx3d-YDeKphUJnQOB8cvOzOAgae8Yt3X0CFsmLvTz0btL-9lQY-0z-IQPhMdLAA"
+              "sig": "HeVibcJqAQMgRox-mQ-aIIp05YBwin4yGAEDk2f0Du8ZzEx5X7el6gRHsRZXRa6aklVwfc9UXEF7Ld2yVNRHCQ"
             },
             "status": 409,
             "response": {
@@ -12876,7 +12882,7 @@
               "presentation_id": "a4889e711d35352aa74a77e9df95be47aff44b5e37b0e617b1618c958f952c48",
               "outcome": "completed",
               "occurred_at": 1791594000,
-              "sig": "q3Yuzj7t_d3pHoX2kvbfTGq5Vjq7jZJWN9r3ujZnunXe6_NsOjL0OWJX4cPngG-VmIQ_X-sO0aq18Pq0PETgDw"
+              "sig": "G8IqDvFdLPWPMirzRtP4KWxB0lmc_IQ3aaGemqLlbnBWLxUGlMdTC9CPJlRk2OTdIf20OppyltT9wPKZbFyzCw"
             },
             "status": 404,
             "response": {
@@ -12905,11 +12911,11 @@
         {
           "presenter": "fresh",
           "challenge": {
-            "nonce": "bb472832a8f18caf119e2b2b61003df9f6d1456796077c5839510e7f520abc8d",
+            "nonce": "d333475e339d5519ee828ff50e378b51ec6f8f5c4c6c8b9b6603f203989cb6f4",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "X_tlFfvfXPoJFGypmtPn7LFW05A5-YGyRSU3RdZ6eHEfGqstg3Uu7oENkprX75qklI65S9l_ZCwjW1NFUFd5AA"
+            "sig": "ubEi0NHUMi3S-r6CMCQ-pd0HlYvob0UtsgEnTrxxHzHjUaylytaYTU1mUYWNZXtUa7_FS_7tH7qkvcisqnnhDw"
           },
           "presentation_id": "7855db09ee768f1181c3d0e37d9a2ae62b92f46567632aacc8b454cc5272a189",
           "burn": {
@@ -13300,11 +13306,11 @@
         {
           "presenter": "established",
           "challenge": {
-            "nonce": "f2395cb02bc762b1c6375366c77e7c6bbebb2d4fe9dd319933cda6260aa8b2a0",
+            "nonce": "3cc75e76ca44532210753f3273a7ddcdeac920db82193d483795b375a176d941",
             "issued_at": 1791590400,
             "expires_at": 1791591300,
             "kid": "gate-k1",
-            "sig": "-OMIGBVuSGuY6uwTCESKQWMpHjr-eNl7Uro1NXnYUKNfVFnI7RSwt8IFvY6vjiHwJiUI9aillez2lvxO1jhtCQ"
+            "sig": "N-_vigkkYKdIuL0qV5lRo60OCoJGnRlxo5g8m_B3AQoXk5RatjS0Hy9FlOEV4_wWx1Cb9bNVvF8skEhfcVHaAQ"
           },
           "presentation_id": "d80b3b9abcee67bdfb80a948ab8d6456abae0a188562896a374c37f124572d82",
           "burn": {
@@ -14079,10 +14085,10 @@
                     "linked_human"
                   ]
                 },
-                "nonce": "e2f62a1f0780aed3b18de68cd85828c420755699b0ffa7b8c501d482e1eb39eb",
+                "nonce": "b2fb12c4f32e3033b6d280f45df10ed90bad689549a4265463235e2b9d61d82e",
                 "iat": 1791590400,
                 "exp": 1791594000,
-                "sig": "L32qrjFt23PsYcWGeHFVXKC9BKTAoANv5ALZOWn1JuLeDoGeUSk0YnWmAqnZEo1TBySul5UFd6rYlCnCdyzrCQ"
+                "sig": "tTDpLJJMT2lD2_fDNN5dObh80cnTHhoVZLxlwdPzRzpUWv3GTBJeGOakoaSZs5fDRtuUeOaLxmNbpu6yoxcRDw"
               }
             },
             "binding": {
