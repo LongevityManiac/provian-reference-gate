@@ -115,16 +115,16 @@ export interface GatePolicy {
   /**
    * Objections a gate-written approval can satisfy (in enforce and step_up modes alike): the request
    * is admitted only with a device-bound presentation and an approved gate action. These are added to
-   * the session-content rule (`sessionContent`), which applies to every policy unless it opts out.
+   * any opted-in `sessionContent` step-up check.
    */
   stepUp?(view: VerifiedView): string[];
   /**
-   * The session-content rule, the default for EVERY policy: a session the presenter's device observer
-   * saw read only witnessed input (`clean`) passes; `tainted` or `unknown` — including a presentation
-   * with no device statement — steps up to a gate-written approval (`sessionContentStepUp`). Set
-   * `'off'` to opt this policy out explicitly. Absent means `'step_up'`.
+   * Optional session-content policy for tainted or unknown sessions (default `'off'`). Every
+   * policy passes regardless of `session_content` unless the gate turns this check on: `'step_up'`
+   * asks for a device-bound presentation and gate-written approval; `'refuse'` blocks tainted or
+   * unknown sessions outright.
    */
-  readonly sessionContent?: 'step_up' | 'off';
+  readonly sessionContent?: 'off' | 'step_up' | 'refuse';
   /** The action class this policy guards — the unit a mode is set for. Default: the slug. */
   readonly actionClass?: string;
   /** The narrower scope admitted after a step-up (default `step_up`). */

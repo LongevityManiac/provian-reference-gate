@@ -36,8 +36,11 @@ export interface HardeningConfig {
   readonly modes: Readonly<Record<string, EnforcementMode>>;
   /** GATE_REQUIRE_DEVICE_BINDING=`<policy slug>,…` (or `all`). */
   readonly requireDeviceBinding: readonly string[] | 'all';
-  /** GATE_SESSION_CONTENT_OPT_OUT=`<policy slug>,…` (or `all`): policies that do NOT step up on tainted
-   *  or unknown session content. Every other policy does (the default). */
+  /** GATE_SESSION_CONTENT_STEP_UP=`<policy slug>,…` (or `all`): policies that step up tainted/unknown sessions. */
+  readonly sessionContentStepUp: readonly string[] | 'all';
+  /** GATE_SESSION_CONTENT_REFUSE=`<policy slug>,…` (or `all`): policies that refuse tainted/unknown sessions. */
+  readonly sessionContentRefuse: readonly string[] | 'all';
+  /** GATE_SESSION_CONTENT_OPT_OUT=`<policy slug>,…` (or `all`): force session-content checks off for matching policies. */
   readonly sessionContentOptOut: readonly string[] | 'all';
   /** GATE_FEED_URL: the standing feed's CDN base URL. Unset: no feed, so no bound-session windows. */
   readonly feedUrl: string | undefined;
@@ -93,15 +96,21 @@ export function hardeningConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Ha
     }
     payments = parsed as HardeningConfig['payments'];
   }
-  if (env.GATE_SESSION_CONTENT_STEP_UP?.trim()) {
-    throw new Error('GATE_SESSION_CONTENT_STEP_UP is gone: the session-content step-up is the default for every policy; name policies to exempt in GATE_SESSION_CONTENT_OPT_OUT');
+  const sessionContentStepUp = slugList(env, 'GATE_SESSION_CONTENT_STEP_UP');
+  const sessionContentRefuse = slugList(env, 'GATE_SESSION_CONTENT_REFUSE');
+  const sessionContentOptOut = slugList(env, 'GATE_SESSION_CONTENT_OPT_OUT');
+  if (Array.isArray(sessionContentStepUp) && Array.isArray(sessionContentRefuse)) {
+    const conflict = sessionContentStepUp.find((s) => sessionContentRefuse.includes(s));
+    if (conflict) throw new Error(`policy ${conflict} cannot be in both GATE_SESSION_CONTENT_STEP_UP and GATE_SESSION_CONTENT_REFUSE`);
   }
   const facilitatorUrl = env.GATE_X402_FACILITATOR_URL?.trim() || undefined;
   if (Object.keys(payments).length > 0 && !facilitatorUrl) throw new Error('GATE_PAYMENT_REQUIREMENTS_JSON needs GATE_X402_FACILITATOR_URL (a paid resource the gate cannot verify is refused)');
   return {
     modes,
     requireDeviceBinding: slugList(env, 'GATE_REQUIRE_DEVICE_BINDING'),
-    sessionContentOptOut: slugList(env, 'GATE_SESSION_CONTENT_OPT_OUT'),
+    sessionContentStepUp,
+    sessionContentRefuse,
+    sessionContentOptOut,
     feedUrl,
     feedMaxStalenessSeconds: positiveInt(env, 'GATE_FEED_MAX_STALENESS_SECONDS', 900),
     feedPollSeconds: positiveInt(env, 'GATE_FEED_POLL_SECONDS', 60),
@@ -111,14 +120,20 @@ export function hardeningConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Ha
   };
 }
 
-/** Apply the hardening settings to a policy (device binding; the session-content opt-out — the
- *  step-up itself is every policy's default and needs no setting). */
+/** Apply the hardening settings to a policy (device binding; opt-in session-content check). */
 export function hardenPolicy(policy: GatePolicy, h: HardeningConfig): GatePolicy {
   const named = (list: readonly string[] | 'all'): boolean => list === 'all' || list.includes(policy.slug);
+  const sessionContent = named(h.sessionContentOptOut)
+    ? ({ sessionContent: 'off' as const })
+    : named(h.sessionContentRefuse)
+      ? ({ sessionContent: 'refuse' as const })
+      : named(h.sessionContentStepUp)
+        ? ({ sessionContent: 'step_up' as const })
+        : {};
   return {
     ...policy,
     ...(named(h.requireDeviceBinding) ? { requireDeviceBinding: true } : {}),
-    ...(named(h.sessionContentOptOut) ? { sessionContent: 'off' as const } : {}),
+    ...sessionContent,
   };
 }
 

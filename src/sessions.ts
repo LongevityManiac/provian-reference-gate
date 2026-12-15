@@ -57,7 +57,7 @@ export class SessionRegistry {
     if (!Number.isInteger(ttl) || ttl <= 0 || ttl > 86_400) throw new Error('session ttlSeconds must be 1..86400');
     this.ttlSeconds = ttl;
     this.requireFeed = o.requireFeed !== false;
-    this.maxHeadAgeSeconds = o.maxHeadAgeSeconds ?? Infinity;
+    this.maxHeadAgeSeconds = o.maxHeadAgeSeconds ?? 900;
     this.memorySeconds = Math.max(o.memorySeconds ?? 86_400, ttl);
     this.store = o.stateStore ?? createMemoryGateStateStore();
   }
@@ -141,6 +141,15 @@ export class SessionRegistry {
     await this.store.putSessionRecord(JSON.stringify([group, ref]), {
       version: event.seq, forget_after: observedAt + this.memorySeconds, value: observedAt,
     });
+  }
+
+  /** True when an adverse event/outcome landed at or after `sinceSeconds`, requiring a fresh presentation. */
+  async rerunRequiredFor(handle: string | null, sinceSeconds: number, now: number): Promise<boolean> {
+    if (!handle) return false;
+    const rerun = await this.store.getSessionRecord(JSON.stringify(['rerun', handle]), now);
+    if (rerun === null) return false;
+    if (typeof rerun.value !== 'number' || !Number.isSafeInteger(rerun.value)) throw new GateStateError('a session invalidation is malformed');
+    return rerun.value >= sinceSeconds;
   }
 
   /** Named refusals for a fresh presentation after its handle rotated or its device was revoked. */

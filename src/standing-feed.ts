@@ -168,6 +168,8 @@ export interface StandingFeedOptions {
   readonly baseUrl: string;
   /** Provian's published keys (the same JWKS presentations verify against). */
   readonly jwks: () => readonly PresentationJwk[];
+  /** Refresh Provian's JWKS when a head or segment carries a newly rotated kid. */
+  readonly refreshJwks?: () => Promise<readonly PresentationJwk[]>;
   readonly registry: SessionRegistry;
   readonly cursorStore: FeedCursorStore;
   /** A head older than this suspends windows. */
@@ -184,6 +186,7 @@ export class StandingFeedSubscriber {
   private readonly now: () => number;
   private readonly maxSegments: number;
   private lastHeadAt: number | null = null;
+  private brokenReason: string | null = null;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(private readonly o: StandingFeedOptions) {
@@ -209,13 +212,21 @@ export class StandingFeedSubscriber {
     if (text.length > MAX_FEED_FILE_BYTES) throw new FeedIntegrityError('feed_file_too_large');
     // The body is the raw compact JWS, nothing else.
     if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(text)) throw new FeedIntegrityError('feed_file_malformed');
-    const v = verifyProvianJws(text, this.o.jwks(), STANDING_FEED_TYP, { requireIssuer: true });
+    let v = verifyProvianJws(text, this.o.jwks(), STANDING_FEED_TYP, { requireIssuer: true });
+    if (!v.ok && v.reason === 'jws_unknown_kid' && this.o.refreshJwks) {
+      const refreshed = await this.o.refreshJwks().catch(() => null);
+      if (refreshed && refreshed.length > 0) v = verifyProvianJws(text, refreshed, STANDING_FEED_TYP, { requireIssuer: true });
+    }
     if (!v.ok) throw new FeedIntegrityError(`feed_${v.reason}`);
     return v.payload;
   }
 
-  /** Health after a failure to read: stale only once the last verified head is too old. */
-  private healthWithoutFreshHead(reason: string): FeedPollResult & { status: 'stale' } {
+  /** Health after a failure to read: keep `broken` latched until a verified head clears it. */
+  private healthWithoutFreshHead(reason: string): FeedPollResult & { status: 'stale' | 'broken' } {
+    if (this.brokenReason !== null) {
+      this.o.registry.setFeedHealth({ state: 'broken', reason: this.brokenReason });
+      return { status: 'broken', reason: this.brokenReason, applied: 0 };
+    }
     const now = this.now();
     if (this.lastHeadAt !== null && now - this.lastHeadAt <= this.o.maxStalenessSeconds) {
       this.o.registry.setFeedHealth({ state: 'fresh', head_generated_at: this.lastHeadAt });
@@ -241,6 +252,8 @@ export class StandingFeedSubscriber {
       if (!cursor) {
         // Bootstrap: the latest segment, checked against the head.
         const seg = await this.segment(head.latest_segment);
+        const segLastBoot = seg.entries.length > 0 ? seg.entries[seg.entries.length - 1]!.seq : seg.segment - 1;
+        if (segLastBoot > head.latest_seq) throw new Error('feed_cdn_propagation_skew');
         if (sha256Tagged(seg) !== head.segment_sha256) throw new FeedIntegrityError('feed_head_segment_mismatch');
         let lastHash: string | null = null;
         let lastSeq = head.latest_seq;
@@ -260,10 +273,15 @@ export class StandingFeedSubscriber {
       let segNo = cursor.segment;
       let expectPrev = cursor.segment_prev;
       for (let n = 0; cursor.seq < head.latest_seq; n++) {
-        if (n >= this.maxSegments) return this.healthWithoutFreshHead('feed_too_far_behind');
+        if (n >= this.maxSegments) return { ...this.healthWithoutFreshHead('feed_too_far_behind'), applied };
         const seg = await this.segment(segNo);
         if (seg.prev_segment_sha256 !== expectPrev) throw new FeedIntegrityError('feed_segment_chain_broken');
         if (seg.entries.length > 0 && seg.entries[0]!.seq !== seg.segment) throw new FeedIntegrityError('feed_seq_gap');
+        const segLast = seg.entries.length > 0 ? seg.entries[seg.entries.length - 1]!.seq : seg.segment - 1;
+        if (seg.segment === head.latest_segment) {
+          if (segLast > head.latest_seq) throw new Error('feed_cdn_propagation_skew');
+          if (sha256Tagged(seg) !== head.segment_sha256) throw new FeedIntegrityError('feed_head_segment_mismatch');
+        }
         let lastHash: string | null = cursor.entry_hash;
         let lastSeq: number = cursor.seq;
         const fresh: FeedEntry[] = [];
@@ -281,10 +299,6 @@ export class StandingFeedSubscriber {
           lastSeq = e.seq;
           fresh.push(e);
         }
-        const segLast = seg.entries.length > 0 ? seg.entries[seg.entries.length - 1]!.seq : seg.segment - 1;
-        if (segLast === head.latest_seq && (seg.segment !== head.latest_segment || sha256Tagged(seg) !== head.segment_sha256)) {
-          throw new FeedIntegrityError('feed_head_segment_mismatch');
-        }
         for (const e of fresh) { await this.o.registry.apply(e, this.now()); applied++; }
         cursor = { seq: lastSeq, segment: seg.segment, entry_hash: lastHash, segment_prev: seg.prev_segment_sha256 };
         if (lastSeq < head.latest_seq) {
@@ -299,6 +313,7 @@ export class StandingFeedSubscriber {
         await this.o.cursorStore.save(cursor);
       }
 
+      this.brokenReason = null;
       this.lastHeadAt = generatedAt;
       if (this.now() - generatedAt > this.o.maxStalenessSeconds) {
         this.o.registry.setFeedHealth({ state: 'stale', reason: 'feed_head_stale' });
@@ -309,6 +324,8 @@ export class StandingFeedSubscriber {
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'feed_error';
       if (err instanceof FeedIntegrityError || err instanceof GateStateError) {
+        this.brokenReason = reason;
+        this.lastHeadAt = null;
         this.o.registry.setFeedHealth({ state: 'broken', reason });
         return { status: 'broken', reason, applied };
       }

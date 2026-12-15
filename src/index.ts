@@ -27,7 +27,7 @@ export {
 export { exampleConfigFromEnv, hardeningConfigFromEnv, hardenPolicy, gateStores, type HardeningConfig, type GateStores } from './config.js';
 export {
   createMemoryGateStateStore, createDirectoryGateStateStore, createGcsGateStateStore, createGcsSeenStore, metadataServerToken, parseGcsUrl, tokenSha256,
-  GateStateError, type GateStateStore, type StoredChallenge, type StoredAnswer, type GcsOptions, type GcsLocation,
+  GateStateError, type GateStateStore, type StoredChallenge, type StoredAnswer, type SessionRecord, type GcsOptions, type GcsLocation,
 } from './state-store.js';
 export { createGateService, type GateServiceOptions } from './service.js';
 export { buildReport, formatReport, REPORT_HEADINGS, type GateReport, type ReportSection, type ReportLine, type ReportHeading } from './report.js';
@@ -51,7 +51,7 @@ export {
   type SignedRequest, type SignRequestOptions, type VerifyRequestOptions, type RequestSignatureVerdict, type RequestSignatureRefusal,
   type RequestSignatureParams, type Ed25519PublicJwk,
 } from './http-signature.js';
-export { SessionRegistry, type SessionWindow, type FeedHealth, type WindowRefusal, type SessionRegistryOptions } from './sessions.js';
+export { SessionRegistry, type SessionWindow, type FeedHealth, type FeedEventKind, type WindowRefusal, type SessionRegistryOptions } from './sessions.js';
 export {
   authorizeRequest, challengeResponse, paymentRequiredResponse, encodeChallengeHeader, decodeChallengeHeader, challengeFromWwwAuthenticate,
   x402FacilitatorVerifier, PROVIAN_CHALLENGE_HEADER, PRESENTATION_EXTENSION_KEY,
@@ -76,19 +76,22 @@ export {
 
 // The standing feed.
 export {
-  StandingFeedSubscriber, createFileFeedCursorStore, createMemoryFeedCursorStore, feedTimeSeconds,
+  StandingFeedSubscriber, createFileFeedCursorStore, createMemoryFeedCursorStore, createSharedFeedCursorStore, feedTimeSeconds,
   STANDING_FEED_TYP, FEED_HEAD_PATH, feedSegmentPath,
   type FeedEntry, type FeedSegment, type FeedHead, type FeedCursor, type FeedCursorStore, type FeedPollResult, type StandingFeedOptions,
 } from './standing-feed.js';
 
 // Gates as witnesses.
 export {
-  signGateOutcome, verifyGateOutcome, postGateOutcome, outcomeGroup,
+  signGateOutcome, verifyGateOutcome, postGateOutcome,
+  signGateOutcomeWithdrawal, verifyGateOutcomeWithdrawal, postGateOutcomeWithdrawal,
+  outcomeGroup,
   FAVORABLE_OUTCOMES, ADVERSE_OUTCOMES, GATE_OUTCOME_KIND, GATE_OUTCOME_SIGNING_TAG,
-  type GateOutcomeRecord, type GateOutcomeKind, type PostOutcomeResult,
+  GATE_OUTCOME_WITHDRAWAL_KIND, GATE_OUTCOME_WITHDRAWAL_SIGNING_TAG,
+  type GateOutcomeRecord, type GateOutcomeKind, type GateOutcomeWithdrawal, type PostOutcomeResult,
 } from './outcome.js';
 
 // Graduated enforcement.
-export { evaluatePolicy, actionClassOf, isEnforcementMode, approvalVerdictFor, type EvaluationContext, type Evaluation, type ApprovalVerdict } from './enforcement.js';
+export { evaluatePolicy, actionClassOf, isEnforcementMode, approvalVerdictFor, expectedStepUpSpec, type EvaluationContext, type Evaluation, type ApprovalVerdict } from './enforcement.js';
 export { canonicalJson, sha256Tagged } from './canonical.js';
 export { verifyProvianJws, PROVIAN_ISSUER, type JwsVerdict, type JwsRefusal } from './provian-jws.js';

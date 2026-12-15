@@ -286,32 +286,45 @@ test('RED — a decision made under another mode is not reused: monitor admitted
 });
 
 test('RED — an allow a gate-written approval admitted is single-use: never reused, and it opens no window', async () => {
-  const r = await rig();
-  const key = generateRequestKey();
+  const stepPolicy: GatePolicy = { ...policy, sessionContent: 'step_up' };
+  const issuer = makeIssuer(); const key = generateGateKey('k1');
+  const gate = await Gate.create({ domain: DOMAIN, key, jwks: issuer.jwks, relayVerify: false, nowSeconds: () => NOW });
+  const rKey = generateRequestKey();
   const presenter = makePresenter('wallet_aw_step_up');
-  // A tainted session steps up (the default rule); the gate writes the action a person approves.
-  const env1 = await r.gate.issueChallenge(policy);
-  const blocked = await r.gate.decide(policy, issued(r, env1, key, presenter, GOOD, 'tainted'));
+  const env1 = await gate.issueChallenge(stepPolicy);
+  const issue = (env: ChallengeEnvelope, content: 'clean' | 'tainted') => forgeReputationToken({
+    issuer, presenter, nowSeconds: NOW, facts: GOOD,
+    challenge: { audience: env.audience, challenge: env.challenge, expiresAt: env.expiresAt as number, predicates: env.predicates ?? [], requester: { type: 'domain', id: DOMAIN } },
+    extraPayload: { request_key_thumbprint: rKey.thumbprint, standing_handle: HANDLE, device: DEVICE, session_content: content },
+  });
+  const blocked = await gate.decide(stepPolicy, issue(env1, 'tainted'));
   const action = blocked.step_up?.action as GateAction;
   assert.ok(action, JSON.stringify(blocked.reasons));
-  const receipt = await forgeApprovalReceipt(r.issuer, action, [privateKeyToAccount(generatePrivateKey())]);
-  const env2 = await r.gate.issueChallenge(policy);
-  const token = issued(r, env2, key, presenter, GOOD, 'tainted');
-  // Through the library: the approved request is admitted at the narrower scope, with no window.
+  const receipt = await forgeApprovalReceipt(issuer, action, [privateKeyToAccount(generatePrivateKey())]);
+  const env2 = await gate.issueChallenge(stepPolicy);
+  const token = issue(env2, 'tainted');
+  // Through the library AND via Provian-Approval header on /resource (M-1): admitted once with no window.
   const url = new URL(RESOURCE);
   const req = { method: 'GET', authority: url.host, path: url.pathname, headers: {} as Record<string, string> };
-  const headers = signRequest({ ...req, headers: { 'provian-presentation': token, 'provian-request-key': Buffer.from(JSON.stringify(key.publicJwk)).toString('base64url') } }, key, { created: NOW });
-  const admitted = await authorizeRequest(r.gate, policy, { ...req, headers }, { nonceStore: createMemorySeenStore(), approval: { receipt, action } });
+  const approvalHeader = Buffer.from(JSON.stringify({ receipt, action }), 'utf8').toString('base64url');
+  const headers = signRequest({ ...req, headers: {
+    'provian-presentation': token,
+    'provian-request-key': Buffer.from(JSON.stringify(rKey.publicJwk)).toString('base64url'),
+    'provian-approval': approvalHeader,
+  } }, rKey, { created: NOW });
+  const nonces = createMemorySeenStore();
+  const admitted = await authorizeRequest(gate, stepPolicy, { ...req, headers }, { nonceStore: nonces });
   assert.ok(admitted.outcome === 'admit', JSON.stringify(admitted));
   if (admitted.outcome !== 'admit') return;
   assert.equal(admitted.decision?.approval?.request_id !== undefined, true);
-  assert.equal(admitted.decision?.scope, policy.stepUpScope ?? 'step_up');
+  assert.equal(admitted.decision?.scope, stepPolicy.stepUpScope ?? 'step_up');
   assert.equal(admitted.window, null);
   assert.equal(admitted.windowNotOpened, 'step_up_admits_once');
   // The same token again under the same key, without the approval: not reused, refused.
-  const again = await signedRetry(r, token, key);
-  assert.equal(again.status, 403);
-  assert.ok(((await again.json()) as Decision).reasons.includes('challenge: already answered'));
+  const againHeaders = signRequest({ ...req, headers: { 'provian-presentation': token, 'provian-request-key': Buffer.from(JSON.stringify(rKey.publicJwk)).toString('base64url') } }, rKey, { created: NOW });
+  const again = await authorizeRequest(gate, stepPolicy, { ...req, headers: againHeaders }, { nonceStore: nonces });
+  assert.equal(again.outcome, 'respond');
+  if (again.outcome === 'respond') assert.equal(again.response.status, 403);
 });
 
 test('an early refusal recorded at the return address stands at the resource too: 403 with that decision, not a second one', async () => {
@@ -361,7 +374,7 @@ test('RED — a recorded decision is reused only under the policy as it now stan
   assert.ok(reused.outcome === 'admit' && reused.via === 'presentation', JSON.stringify(reused));
   // RED: each change to the policy since the decision is a different fingerprint, and the retry is refused.
   const changes: Array<[string, GatePolicy]> = [
-    ['the session-content opt-out removed', policy],
+    ['the session-content check turned on', { ...policy, sessionContent: 'step_up' }],
     ['a predicate tightened', { ...optedOut, predicates: optedOut.predicates.map((p, i) => (i === 0 ? { ...p, threshold: (p.threshold ?? 0) + 1 } : p)) }],
     ['the standing rule changed', { ...optedOut, standing: () => ['a new rule objects'] }],
     ['the step-up scope narrowed', { ...optedOut, stepUpScope: 'read_only' }],
@@ -460,4 +473,19 @@ test('RED — a rule that closes over a value: without a revision, reuse stays i
   assert.equal(await g.recordedDecision(strict, run.token), null);
   const r = await authorizeRequest(g, strict, run.signed(), { nonceStore: createMemorySeenStore() });
   assert.ok(r.outcome === 'respond' && r.response.status === 403, JSON.stringify(r));
+});
+
+test('H-5 RED — createGateService handles invalid Host header safely with 400 instead of crashing', async () => {
+  const r = await rig();
+  const handler = createGateService({ gate: r.gate, policies: { [policy.slug]: policy }, nonceStore: createMemorySeenStore() });
+  let statusCode = 0;
+  let body = '';
+  const fakeReq = { method: 'GET', url: '/', headers: { host: 'bad:port' } } as unknown as http.IncomingMessage;
+  const fakeRes = {
+    writeHead(s: number) { statusCode = s; },
+    end(b: string) { body = b; },
+  } as unknown as http.ServerResponse;
+  await handler(fakeReq, fakeRes);
+  assert.equal(statusCode, 400);
+  assert.ok(JSON.parse(body).error);
 });

@@ -151,41 +151,57 @@ test('step-up: a policy objection asks for a device-bound presentation and a gat
   assert.equal(keyless.step_up, undefined);
 });
 
-test('session content, the default for every policy: clean passes; tainted, unknown or unstated steps up, in enforce mode too', async () => {
-  // No stepUp on the policy: the rule is the default.
-  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-checked' };
+test('session content defaults to off: every policy passes regardless of session content unless enabled (step_up or refuse)', async () => {
+  // No sessionContent set: clean, tainted, unknown, and unstated each pass.
+  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-default' };
   assert.equal(policy.stepUp, undefined);
   assert.equal(policy.sessionContent, undefined);
   const s = await setup();
-  assert.equal((await s.gate.decide(policy, await s.token(policy, { device: BOUND, session_content: 'clean' }))).decision, 'allow');
-  // RED: tainted, stated unknown, and a token that states nothing (an older presentation) each step up.
+  for (const extra of [
+    { device: BOUND, session_content: 'clean' },
+    { device: BOUND, session_content: 'tainted' },
+    { device: BOUND, session_content: 'unknown' },
+    { session_content: undefined },
+  ]) {
+    assert.equal((await s.gate.decide(policy, await s.token(policy, extra))).decision, 'allow', JSON.stringify(extra));
+  }
+  // Every stock policy passes tainted/unknown unless it explicitly turned sessionContent on.
+  for (const p of Object.values(allExamplePolicies())) {
+    const hardened = hardenPolicy(p, hardeningConfigFromEnv({}));
+    const d = await s.gate.decide(hardened, await s.token(hardened, { device: BOUND, session_content: 'tainted' }));
+    if (hardened.sessionContent === 'step_up') {
+      assert.ok(d.reasons.includes('session_content_tainted'), `${p.slug}: ${JSON.stringify(d.reasons)}`);
+    } else {
+      assert.equal(d.reasons.includes('session_content_tainted'), false, `${p.slug}: ${JSON.stringify(d.reasons)}`);
+      assert.equal(d.step_up?.reasons.includes('session_content_tainted') ?? false, false, `${p.slug}: unexpected session_content_tainted step_up`);
+    }
+  }
+  // Opt-in via library field or GATE_SESSION_CONTENT_STEP_UP steps tainted/unknown up.
+  const stepped = hardenPolicy(policy, hardeningConfigFromEnv({ GATE_SESSION_CONTENT_STEP_UP: policy.slug }));
+  assert.equal(stepped.sessionContent, 'step_up');
   for (const [extra, reason] of [
     [{ device: BOUND, session_content: 'tainted' }, 'session_content_tainted'],
     [{ device: BOUND, session_content: 'unknown' }, 'session_content_unknown'],
     [{ session_content: undefined }, 'session_content_unknown'],
   ] as const) {
-    const d = await s.gate.decide(policy, await s.token(policy, extra));
+    const d = await s.gate.decide(stepped, await s.token(stepped, extra));
     assert.equal(d.decision, 'block', JSON.stringify(extra));
     assert.deepEqual(d.step_up?.reasons, [reason]);
     assert.ok(d.step_up?.action);
   }
-  // Every stock policy carries the rule; the service's hardening keeps it unless a policy is opted out.
-  for (const p of Object.values(allExamplePolicies())) {
-    const hardened = hardenPolicy(p, hardeningConfigFromEnv({}));
-    assert.notEqual(hardened.sessionContent, 'off', p.slug);
-    const d = await s.gate.decide(hardened, await s.token(hardened, { device: BOUND, session_content: 'tainted' }));
-    assert.ok(d.reasons.includes('session_content_tainted'), `${p.slug}: ${JSON.stringify(d.reasons)}`);
-  }
-  // An explicit opt-out (library field, or GATE_SESSION_CONTENT_OPT_OUT in the service) passes a tainted session.
-  const optedOut = hardenPolicy(policy, hardeningConfigFromEnv({ GATE_SESSION_CONTENT_OPT_OUT: policy.slug }));
-  assert.equal(optedOut.sessionContent, 'off');
-  assert.equal((await s.gate.decide(optedOut, await s.token(optedOut, { device: BOUND, session_content: 'tainted' }))).decision, 'allow');
-  // RED: the old opt-in variable is refused rather than silently read.
-  assert.throws(() => hardeningConfigFromEnv({ GATE_SESSION_CONTENT_STEP_UP: 'all' }), /GATE_SESSION_CONTENT_STEP_UP is gone/);
+  // Opt-in via GATE_SESSION_CONTENT_REFUSE refuses tainted/unknown hard (even in step_up mode).
+  const refusedPolicy = hardenPolicy(policy, hardeningConfigFromEnv({ GATE_SESSION_CONTENT_REFUSE: policy.slug }));
+  assert.equal(refusedPolicy.sessionContent, 'refuse');
+  const refusedGate = await setup({ modes: { [policy.slug]: 'step_up' } });
+  const r = await refusedGate.gate.decide(refusedPolicy, await refusedGate.token(refusedPolicy, { device: BOUND, session_content: 'tainted' }));
+  assert.equal(r.decision, 'block');
+  assert.equal(r.step_up, undefined);
+  assert.ok(r.reasons.includes('session_content_tainted'));
+  assert.equal((await refusedGate.gate.decide(refusedPolicy, await refusedGate.token(refusedPolicy, { device: BOUND, session_content: 'clean' }))).decision, 'allow');
 });
 
 test('every mode change is sealed in the admission log; receipts re-verify, step-ups included', async () => {
-  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-checked' };
+  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'content-checked', sessionContent: 'step_up' };
   const s = await setup({ log: true, modes: { [policy.slug]: 'monitor' } });
   await s.gate.setMode(policy.slug, 'enforce', 'pilot over');
   const modes = s.entries().filter((e): e is ModeChangeEntry => e.record.kind === 'provian-gate-mode-change.v1');
@@ -252,4 +268,33 @@ test('a device not yet approved by its owner\'s other device (bound_via unapprov
   assert.equal(ok.device?.bound === true ? ok.device.bound_via : null, 'unapproved');
   const bad = readPresentationExtensions({ device: { ...BOUND, bound_via: 'self_declared' } });
   assert.deepEqual(bad.malformed, ['device']);
+});
+
+test('H-3 RED — approvalVerdictFor rejects an approval for different fields, objections, scope, or approvers', async () => {
+  let stepAmount = '1';
+  const policy: GatePolicy = {
+    ...counterpartyOnboarding,
+    slug: 'step-up-spec-check',
+    stepUpScope: 'transfer',
+    stepUp: () => [`amount=${stepAmount}`],
+    stepUpAction: (_v, reasons) => ({ text: `Transfer ${stepAmount} USDC (${reasons.join(', ')})`, fields: { amount: stepAmount } }),
+  };
+  const s = await setup({ modes: { [policy.slug]: 'step_up' } });
+  const presenter = makePresenter('wallet_aw_h3');
+  const human = privateKeyToAccount(generatePrivateKey());
+  const first = await s.gate.decide(policy, await s.token(policy, { device: BOUND }, {}, presenter));
+  const action1 = first.step_up?.action as GateAction;
+  const receipt1 = await forgeApprovalReceipt(s.issuer, action1, [human]);
+
+  // Now the step-up asks for $10,000, not $1: submitting the $1 approval MUST fail.
+  stepAmount = '10000';
+  const rejected = await s.gate.decide(policy, await s.token(policy, { device: BOUND }, {}, presenter), { approval: { receipt: receipt1, action: action1 } });
+  assert.equal(rejected.decision, 'block');
+  assert.ok(rejected.reasons.some((r) => r.includes('gate_action_mismatch_action')), JSON.stringify(rejected.reasons));
+
+  // Changing approvers requirement on the policy also invalidates prior approval.
+  const tighterApprovers: GatePolicy = { ...policy, stepUpApprovers: { required: 2, from: ['linked_human', 'wallet:co_signer'] } };
+  const wrongAppr = await s.gate.decide(tighterApprovers, await s.token(tighterApprovers, { device: BOUND }, {}, presenter), { approval: { receipt: receipt1, action: action1 } });
+  assert.equal(wrongAppr.decision, 'block');
+  assert.ok(wrongAppr.reasons.some((r) => r.includes('gate_action_wrong_approvers')), JSON.stringify(wrongAppr.reasons));
 });

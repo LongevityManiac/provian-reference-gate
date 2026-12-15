@@ -230,7 +230,7 @@ if (decision.decision !== 'allow') refuse(decision.report.reasons);
 
 A policy is `{ slug, name, action, description, predicates, disclosures?, standing(view), disclosed?(view) }`. Write your own.
 It may also name `stepUp?(view)` (further objections a gate-written approval can answer),
-`sessionContent?` (`'off'` opts the policy out of the session-content step-up below),
+`sessionContent?` (`'off'` by default; set `'step_up'` or `'refuse'` when a tainted or unknown session should not pass unchanged),
 `revision?` (a string you change whenever the policy's behavior changes, including any value its
 rule functions close over; define the policy with `definePolicy({ ... })` and a signed retry reuses a
 decision made before a restart or on another instance only under the same revision. The revision
@@ -242,12 +242,7 @@ nothing else, and the gate refuses to sign anything else), `actionClass?`, `step
 `requireDeviceBinding?`. Without `stepUpAction` the gate writes the action itself: the policy's
 action, the presenter and the objections as one string.
 
-**Session content, by default.** Every policy, in the library and the service, applies the
-session-content rule unless it opts out: a session the presenter's device observer saw read only
-witnessed input (`clean`) passes; `tainted` or `unknown` — including a presentation with no device
-statement, and every PE-fact presentation, which carries no signed session content — steps up to a
-gate-written approval. Opt a policy out with `sessionContent: 'off'` in the library, or
-`GATE_SESSION_CONTENT_OPT_OUT` in the service.
+**Session content (opt-in).** Every policy passes regardless of `session_content` (`clean`, `tainted`, or `unknown`) unless the gate turns the check on (`sessionContent: 'step_up'` or `'refuse'` in the library, or `GATE_SESSION_CONTENT_STEP_UP` / `GATE_SESSION_CONTENT_REFUSE` in the service). When turned on, `clean` passes, while `tainted` or `unknown` — including a presentation with no device statement — either steps up to a gate-written approval or is refused. It is a disclosed fact, not an automatic penalty.
 
 **State.** Issued challenges and the one answer each gets live in the gate's state store
 (`stateStore`; default in memory, one process). The service keeps them in a directory under
@@ -267,9 +262,12 @@ the same challenges and answers. The first answer recorded for a challenge stand
   what would have blocked, never a step-up a single-use approval admitted) opens a window keyed by the request key — only while a standing feed is
   attached and fresh (the service needs `GATE_FEED_URL`) and only when the presentation carries a
   standing handle; otherwise the admission says why no window opened (`window_not_opened`). Later
-  requests carry only a fresh signature. There is no session id to steal. Windows are held in the
-  process that opened them: with several instances, a request that reaches another instance is
-  challenged again unless the load balancer keeps a client on one instance (session affinity).
+  requests carry only a fresh signature. There is no session id to steal. Windows live in the
+  gate's `stateStore` (memory in one process; `GATE_DATA_DIR` on disk; or `GATE_STATE_URL` in
+  Cloud Storage across Cloud Run instances), while feed freshness is tracked per instance.
+- **Gate-written approvals at `/resource`.** Pass a base64url-encoded `{ receipt, action }` in the
+  `Provian-Approval` header on `/gates/<policy>/resource` (or `{ approval: { receipt, action } }` on
+  `POST /gates/<policy>/decide`) to satisfy a single-use step-up.
 - **The standing feed.** The gate polls Provian's signed, hash-chained feed from a CDN (never the
   relay). Once the gate has read an event (within its poll interval of publication), a key rotation
   ends the presenter's windows, a device revocation ends that device's, an adverse event makes the
@@ -1278,7 +1276,9 @@ not records of real actors.**
 | `BASE_RPC_URL` | the SDK default | The Base RPC a PE-fact presentation's anchor proofs are checked against |
 | `GATE_MODES` | every class enforces | `<action class>=monitor\|step_up\|enforce`, comma-separated; each configured mode is sealed into the admission log at start (when the log is on) |
 | `GATE_REQUIRE_DEVICE_BINDING` | none | Policy slugs (or `all`) whose challenges require a device-bound presentation |
-| `GATE_SESSION_CONTENT_OPT_OUT` | none | Policy slugs (or `all`) exempt from the session-content step-up. Every other policy steps a tainted or unknown session up to a gate-written approval |
+| `GATE_SESSION_CONTENT_STEP_UP` | none | Policy slugs (or `all`) whose tainted or unknown sessions step up to a gate-written approval |
+| `GATE_SESSION_CONTENT_REFUSE` | none | Policy slugs (or `all`) whose tainted or unknown sessions are refused |
+| `GATE_SESSION_CONTENT_OPT_OUT` | none | Policy slugs (or `all`) forced to `sessionContent: 'off'` |
 | `GATE_FEED_URL` | unset | The standing feed's base URL (https). Provian publishes it at `https://feed.provian.ai`. Unset: no bound-session windows; every request presents afresh |
 | `GATE_FEED_MAX_STALENESS_SECONDS` | `900` | A feed head older than this suspends every window |
 | `GATE_FEED_POLL_SECONDS` | `60` | How often the feed is polled |
@@ -1308,8 +1308,9 @@ Every instance must share one identity and one state:
 | `GATE_FEED_URL` | the standing feed, if you want bound-session windows |
 
 `GATE_DATA_DIR` still holds the admission log: mount a durable volume there, or set
-`GATE_ADMISSION_LOG=false` if you keep no receipts. Bound-session windows stay in the instance that
-opened them; turn on session affinity to keep a client on one instance.
+`GATE_ADMISSION_LOG=false` if you keep no receipts. Issued challenges, answers, accepted presentations,
+nonces, session windows, and feed checkpoints share the `GATE_STATE_URL` store across instances
+(each instance polls the standing feed independently for feed health).
 
 ## Tests
 

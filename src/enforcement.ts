@@ -19,8 +19,12 @@
  */
 import type { EnforcementMode, GatePolicy, VerifiedView } from './types.js';
 import { ENFORCEMENT_MODES } from './types.js';
-import { describePredicate, evaluatePredicates, stepUpObjections } from './policy.js';
-import { verifyApprovalReceipt, type GateAction, type VerifyApprovalOptions } from './gate-action.js';
+import { describePredicate, evaluatePredicates, sessionContentRefusals, stepUpObjections } from './policy.js';
+import {
+  GATE_ACTION_TEXT_MAX, clipText, fieldString, verifyApprovalReceipt,
+  type ApproverSource, type GateAction, type GateActionFieldValue, type VerifyApprovalOptions,
+} from './gate-action.js';
+import { canonicalJson } from './canonical.js';
 
 export type ApprovalVerdict = { readonly ok: true; readonly request_id: string } | { readonly ok: false; readonly reason: string } | null;
 
@@ -70,7 +74,7 @@ export function evaluatePolicy(policy: GatePolicy, view: VerifiedView, ctx: Eval
     else if (committed !== ctx.requestKeyThumbprint) binding.push('request_key_mismatch');
   }
   if (policy.requireDeviceBinding && ext?.device?.bound !== true) binding.push('device_binding_required');
-  binding.push(...ctx.gateStateReasons);
+  binding.push(...sessionContentRefusals(policy, view), ...ctx.gateStateReasons);
 
   const objections = [...evaluatePredicates(policy.predicates, view.predicates), ...policy.standing(view), ...(policy.disclosed?.(view) ?? [])];
   const stepUpOnly = stepUpObjections(policy, view);
@@ -112,21 +116,61 @@ export function evaluatePolicy(policy: GatePolicy, view: VerifiedView, ctx: Eval
   return { decision: 'block', would_have: 'block', reasons: [...satisfiable, ...missing], stepUpReasons: satisfiable, steppedUp: false, scope: 'none' };
 }
 
+/** Derive the canonical gate-written action text, fields, and approvers for a step-up decision. */
+export function expectedStepUpSpec(
+  policy: GatePolicy,
+  view: VerifiedView,
+  domain: string,
+  stepUpReasons: readonly string[],
+): {
+  readonly text: string;
+  readonly fields: Record<string, GateActionFieldValue>;
+  readonly approvers: { readonly required: 1 | 2; readonly from: readonly ApproverSource[] };
+} {
+  const scope = policy.stepUpScope ?? 'step_up';
+  const written = policy.stepUpAction?.(view, stepUpReasons) ?? {
+    text: clipText(`${policy.action} at ${domain}, for ${view.presenterAddress}, with the narrower scope "${scope}". The presenter's record did not meet: ${stepUpReasons.join('; ')}.`, GATE_ACTION_TEXT_MAX),
+    fields: { presenter: view.presenterAddress, objections: fieldString(stepUpReasons.join('; ')) },
+  };
+  return {
+    text: written.text,
+    fields: { ...written.fields, policy: policy.slug, scope },
+    approvers: policy.stepUpApprovers ?? { required: 1, from: ['linked_human'] },
+  };
+}
+
 /**
  * Verify an approval for this policy and presenter: the receipt approves exactly the action, and the
- * action is the gate's own, for this action class and policy, naming this presenter.
+ * action matches the gate's own expected step-up action (class, policy, scope, presenter, approvers,
+ * text, fields, and current objections).
  */
 export async function approvalVerdictFor(
   approval: { readonly receipt: unknown; readonly action: unknown },
   policy: GatePolicy,
   view: VerifiedView,
-  o: VerifyApprovalOptions,
+  o: VerifyApprovalOptions & { readonly stepUpReasons?: readonly string[] },
 ): Promise<{ ok: true; request_id: string; action: GateAction } | { ok: false; reason: string }> {
   const v = await verifyApprovalReceipt(approval.receipt, approval.action, o);
   if (!v.ok) return v;
   const action = approval.action as GateAction;
   if (action.action_class !== actionClassOf(policy)) return { ok: false, reason: 'gate_action_wrong_class' };
   if (action.fields.policy !== policy.slug) return { ok: false, reason: 'gate_action_wrong_policy' };
+  const expectedScope = policy.stepUpScope ?? 'step_up';
+  if (action.fields.scope !== expectedScope) return { ok: false, reason: 'gate_action_wrong_scope' };
   if (action.agent.address !== view.presenterAddress || action.agent.wallet_id !== view.presenterWalletId) return { ok: false, reason: 'gate_action_wrong_agent' };
+  const expectedApprovers = policy.stepUpApprovers ?? { required: 1, from: ['linked_human'] as const };
+  if (
+    action.approvers.required !== expectedApprovers.required ||
+    action.approvers.from.length !== expectedApprovers.from.length ||
+    JSON.stringify([...action.approvers.from].sort()) !== JSON.stringify([...expectedApprovers.from].sort())
+  ) {
+    return { ok: false, reason: 'gate_action_wrong_approvers' };
+  }
+  if (o.stepUpReasons !== undefined && o.stepUpReasons.length > 0) {
+    const spec = expectedStepUpSpec(policy, view, o.gate.domain, o.stepUpReasons);
+    if (action.text !== spec.text || canonicalJson(action.fields) !== canonicalJson(spec.fields)) {
+      return { ok: false, reason: 'gate_action_mismatch_action' };
+    }
+  }
   return { ok: true, request_id: v.approval.request_id, action };
 }

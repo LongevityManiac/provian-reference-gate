@@ -72,8 +72,8 @@ import { sha256Tagged } from './canonical.js';
 import { adverseStandingOf, describePredicate, revisionOf, samePredicate, samePredicateSet, sameDisclosureSet } from './policy.js';
 import { issueGateChallenge, parseGateChallenge, verifyGateChallenge, type ChallengeRequire, type GateChallengeEnvelope } from './challenge-require.js';
 import { extensionsOf } from './presentation-extensions.js';
-import { actionClassOf, approvalVerdictFor, evaluatePolicy, isEnforcementMode, type ApprovalVerdict } from './enforcement.js';
-import { GATE_ACTION_TEXT_MAX, buildGateAction, claimGateAction, clipText, fieldString, type GateAction } from './gate-action.js';
+import { actionClassOf, approvalVerdictFor, evaluatePolicy, expectedStepUpSpec, isEnforcementMode, type ApprovalVerdict } from './enforcement.js';
+import { claimGateAction, buildGateAction, type GateAction } from './gate-action.js';
 import { SessionRegistry } from './sessions.js';
 import type { DisclosureAnswer } from '@provian/agent-sdk';
 import { buildReport } from './report.js';
@@ -240,6 +240,8 @@ export class Gate {
   private readonly relayVerify: boolean;
   private readonly admissionLog: AdmissionLog | undefined;
   private jwks: readonly PresentationJwk[];
+  private jwksRefresh: Promise<readonly PresentationJwk[]> | null = null;
+  private jwksRefreshedAt = 0;
   private readonly seenStore: PresentationSeenStore;
   private readonly challengeTtl: number;
   private readonly returnAddress: boolean;
@@ -289,6 +291,24 @@ export class Gate {
   /** Provian's presentation keys as currently held (the standing feed and receipts verify against them). */
   presentationKeys(): readonly PresentationJwk[] {
     return this.jwks;
+  }
+
+  /** Refresh Provian's presentation keys from the relay (coalesced and rate-limited). */
+  async refreshPresentationKeys(): Promise<readonly PresentationJwk[]> {
+    const now = this.now();
+    if (this.jwksRefresh) return this.jwksRefresh;
+    if (this.jwksRefreshedAt > 0 && now - this.jwksRefreshedAt < 10) return this.jwks;
+    this.jwksRefresh = (async () => {
+      try {
+        const fresh = await fetchProvianPresentationKeys(this.relayUrl, this.fetchFn);
+        if (fresh.length > 0) this.jwks = fresh;
+        this.jwksRefreshedAt = this.now();
+        return this.jwks;
+      } finally {
+        this.jwksRefresh = null;
+      }
+    })();
+    return this.jwksRefresh;
   }
 
   /** The gate's clock, unix seconds. */
@@ -393,15 +413,37 @@ export class Gate {
     if (exp === null || this.now() >= exp + CLOCK_SKEW_SECONDS) return null;
     const nonce = nonceOf(token);
     if (nonce === null) return null;
-    const a = await this.state.getAnswer(nonce, this.now());
+    const now = this.now();
+    const a = await this.state.getAnswer(nonce, now);
     if (!a || a.decision.policy !== policy.slug || a.token_sha256 !== tokenSha256(token)) return null;
+    if (now >= a.answered_at + this.sessions.ttlSeconds) return null;
     // Decided under the policy exactly as it now stands (rules, settings and mode), or not reused.
     if (a.policy_sha256 !== this.policyFingerprint(policy)) return null;
     // And still Provian's under the keys this gate trusts now: a presentation key withdrawn since the
     // decision (absent from the gate's current key set) ends reuse.
-    const c = await this.state.getChallenge(nonce, this.now());
+    const c = await this.state.getChallenge(nonce, now);
     if (!c || !(await this.answersChallenge(token, c.envelope))) return null;
     return a.decision;
+  }
+
+  /**
+   * Claim the single-use `/resource` handoff slot for a decision first recorded via `/decide`.
+   * Returns `true` on the first `/resource` redemption of `token` for `policy`, `false` thereafter.
+   */
+  async claimResourceReuse(policy: GatePolicy, token: string, decision: Decision): Promise<boolean> {
+    const now = this.now();
+    const sha = tokenSha256(token);
+    const key = `__reuse__${policy.slug}__${sha}`;
+    const claimed = await this.state.claimAnswer(key, {
+      v: 1,
+      nonce: key,
+      token_sha256: sha,
+      policy_sha256: this.policyFingerprint(policy),
+      decision,
+      answered_at: now,
+      forget_after: now + this.sessions.ttlSeconds + CLOCK_SKEW_SECONDS,
+    });
+    return claimed.first;
   }
 
   /**
@@ -431,7 +473,7 @@ export class Gate {
       : { process: PROCESS_IDENTITY, object: objectIdentity(policy) };
     return sha256Tagged({
       v: 2, rules_identity: rulesIdentity, gate: this.domain, slug: policy.slug, action: policy.action, predicates: policy.predicates, disclosures: policy.disclosures ?? [],
-      session_content: policy.sessionContent ?? 'step_up', require_device_binding: policy.requireDeviceBinding === true,
+      session_content: policy.sessionContent ?? 'off', require_device_binding: policy.requireDeviceBinding === true,
       action_class: actionClassOf(policy), step_up_scope: policy.stepUpScope ?? null, step_up_approvers: policy.stepUpApprovers ?? null,
       mode: this.modeOf(policy),
       rules: { standing: code(policy.standing), disclosed: code(policy.disclosed), step_up: code(policy.stepUp), step_up_action: code(policy.stepUpAction) },
@@ -628,18 +670,33 @@ export class Gate {
     // already ended is refused even on a fresh presentation.
     const deviceRef = extensions.device?.bound === true ? extensions.device.device_ref : null;
     const gateStateReasons = await this.sessions.refusalsFor(extensions.standingHandle, deviceRef, now);
-    let approval: ApprovalVerdict = null;
-    if (opts.approval !== undefined) {
-      evidence.context = { ...evidence.context, approval: { receipt: opts.approval.receipt, action: opts.approval.action, claim: 'not_claimed' } };
-      const v = await approvalVerdictFor(opts.approval, policy, view, { jwks: publicPresentationKeys(this.jwks), gate: { domain: this.domain, publicJwk: this.key.publicJwk }, nowSeconds: now });
-      approval = v.ok ? { ok: true, request_id: v.request_id } : { ok: false, reason: v.reason };
-    }
-    evidence.context = { ...evidence.context, gate_state_reasons: gateStateReasons };
     const ctx = {
       gateDomain: this.domain, envelopePresenter: envelope.presenter, mode: evidence.context.mode,
       ...(opts.requestKeyThumbprint !== undefined ? { requestKeyThumbprint: opts.requestKeyThumbprint } : {}),
       gateStateReasons,
     };
+    const baseEval = evaluatePolicy(policy, view, { ...ctx, approval: null });
+    let approval: ApprovalVerdict = null;
+    if (opts.approval !== undefined) {
+      evidence.context = { ...evidence.context, approval: { receipt: opts.approval.receipt, action: opts.approval.action, claim: 'not_claimed' } };
+      let v = await approvalVerdictFor(opts.approval, policy, view, {
+        jwks: publicPresentationKeys(this.jwks),
+        gate: { domain: this.domain, publicJwk: this.key.publicJwk },
+        nowSeconds: now,
+        stepUpReasons: baseEval.stepUpReasons,
+      });
+      if (!v.ok && v.reason === 'receipt_jws_unknown_kid') {
+        await this.refreshPresentationKeys().catch(() => []);
+        v = await approvalVerdictFor(opts.approval, policy, view, {
+          jwks: publicPresentationKeys(this.jwks),
+          gate: { domain: this.domain, publicJwk: this.key.publicJwk },
+          nowSeconds: now,
+          stepUpReasons: baseEval.stepUpReasons,
+        });
+      }
+      approval = v.ok ? { ok: true, request_id: v.request_id } : { ok: false, reason: v.reason };
+    }
+    evidence.context = { ...evidence.context, gate_state_reasons: gateStateReasons };
     let evaluation = evaluatePolicy(policy, view, { ...ctx, approval });
     if (evaluation.steppedUp && opts.approval !== undefined) {
       // An approved action executes once.
@@ -651,14 +708,10 @@ export class Gate {
     let stepUp: StepUpRequirement | undefined;
     if (evaluation.stepUpReasons.length > 0) {
       const scope = policy.stepUpScope ?? 'step_up';
-      const written = policy.stepUpAction?.(view, evaluation.stepUpReasons) ?? {
-        text: clipText(`${policy.action} at ${this.domain}, for ${view.presenterAddress}, with the narrower scope "${scope}". The presenter's record did not meet: ${evaluation.stepUpReasons.join('; ')}.`, GATE_ACTION_TEXT_MAX),
-        // Action fields are scalars (the relay refuses anything else): the objections as one string.
-        fields: { presenter: view.presenterAddress, objections: fieldString(evaluation.stepUpReasons.join('; ')) },
-      };
+      const spec = expectedStepUpSpec(policy, view, this.domain, evaluation.stepUpReasons);
       const action = view.presenterWalletId ? buildGateAction({
         gate: this.domain, key: this.key, action_class: actionClassOf(policy), nowSeconds: now,
-        text: written.text, fields: { ...written.fields, policy: policy.slug, scope },
+        text: spec.text, fields: spec.fields,
         agent: { wallet_id: view.presenterWalletId, address: view.presenterAddress },
         ...(policy.stepUpApprovers ? { approvers: policy.stepUpApprovers } : {}),
       }) : undefined;

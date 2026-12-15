@@ -139,7 +139,7 @@ function assertCarriable(a: GateAction, label: string): void {
 }
 
 test('the default session-content step-up action holds only fields the relay carries (the objections as one string)', async () => {
-  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'fields-default' };
+  const policy: GatePolicy = { ...counterpartyOnboarding, slug: 'fields-default', sessionContent: 'step_up' };
   assert.equal(policy.stepUpAction, undefined, 'no policy-written action: the default one');
   const a = await stepUpActionFor(policy, 'tainted');
   assert.ok(a, 'a tainted session steps up with an action');
@@ -147,11 +147,12 @@ test('the default session-content step-up action holds only fields the relay car
   assert.equal(a.fields.objections, 'session_content_tainted');
   assert.equal(a.fields.presenter, a.agent.address);
   assert.equal(verifyGateAction(a, { domain: DOMAIN, publicJwk: KEY.publicJwk }, ILLUSTRATIVE_NOW).ok, true);
-  // Every stock policy's step-up action, tainted and unknown alike.
+  // Any stock policy turned on with sessionContent: 'step_up', tainted and unknown alike.
   let checked = 0;
   for (const p of Object.values(allExamplePolicies())) {
+    const withCheck: GatePolicy = p.sessionContent ? p : { ...p, sessionContent: 'step_up' };
     for (const content of ['tainted', 'unknown'] as const) {
-      const sa = await stepUpActionFor(p, content);
+      const sa = await stepUpActionFor(withCheck, content);
       if (!sa) continue;
       assertCarriable(sa, `${p.slug}/${content}`);
       checked++;

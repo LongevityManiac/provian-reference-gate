@@ -226,3 +226,45 @@ test('the base URL must be https (http only on localhost)', () => {
   assert.throws(() => new StandingFeedSubscriber({ ...o, baseUrl: 'http://cdn.example.net' }), /https/);
   assert.doesNotThrow(() => new StandingFeedSubscriber({ ...o, baseUrl: 'http://127.0.0.1:9999' }));
 });
+
+test('H-4, M-3, M-4: broken stays latched across fetch errors; CDN propagation skew never trips feed_rollback; JWKS rotates cleanly', async () => {
+  // H-4: once broken, subsequent HTTP 5xx does NOT flip back to fresh.
+  const s = setup();
+  assert.equal((await s.sub.poll()).status, 'fresh');
+  s.feed.files.set(FEED_HEAD_PATH, s.feed.sign({ iss: 'https://evil.example', v: 1 }));
+  assert.equal((await s.sub.poll()).status, 'broken');
+  s.feed.files.delete(FEED_HEAD_PATH);
+  const afterError = await s.sub.poll();
+  assert.equal(afterError.status, 'broken');
+  assert.equal(s.registry.feedHealth().state, 'broken');
+
+  // M-3: CDN propagation skew (segment already has seq 2 while head still says latest_seq 1) does not advance cursor past 1.
+  const m3 = setup();
+  m3.feed.append([{ kind: 'adverse_event', handle: H(1) }]);
+  assert.equal((await m3.sub.poll()).status, 'fresh');
+  const oldHead = m3.feed.files.get(FEED_HEAD_PATH)!;
+  m3.feed.append([{ kind: 'adverse_event', handle: H(2) }]);
+  // Simulate cached head still pointing to seq 1 while segment 1 already has seq 2.
+  m3.feed.files.set(FEED_HEAD_PATH, oldHead);
+  assert.equal((await m3.sub.poll()).status, 'fresh');
+  m3.feed.files.set(FEED_HEAD_PATH, m3.feed.sign({ v: 1, latest_seq: 1, latest_segment: 1, segment_sha256: sha256Tagged(signedSegment(m3.feed.segments[0]!)), generated_at: new Date(NOW * 1000).toISOString() }));
+  const skew = await m3.sub.poll();
+  assert.notEqual(skew.status, 'broken');
+
+  // M-4: JWKS rotation (new kid) refreshes keys cleanly without restarting subscriber or gate.
+  const issuer2 = makeIssuer('provian-k2');
+  let keys = makeIssuer('provian-k1').jwks;
+  const feed4 = new FeedFixture({ ...issuer2, kid: issuer2.kid }, NOW);
+  const reg4 = new SessionRegistry();
+  const sub4 = new StandingFeedSubscriber({
+    baseUrl: feed4.baseUrl,
+    jwks: () => keys,
+    refreshJwks: async () => { keys = issuer2.jwks; return keys; },
+    registry: reg4,
+    cursorStore: createMemoryFeedCursorStore(),
+    maxStalenessSeconds: 600,
+    fetchFn: feed4.fetch(),
+    nowSeconds: () => NOW,
+  });
+  assert.equal((await sub4.poll()).status, 'fresh');
+});

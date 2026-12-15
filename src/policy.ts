@@ -111,9 +111,9 @@ export function adverseSentences(view: VerifiedView): string[] {
 }
 
 /**
- * The reference session-content rule, applied to every policy by default: a session the device's
- * observer saw read only witnessed input (`clean`) passes; `tainted` or `unknown` (including a
- * presentation with no device statement) steps up to a gate-written approval.
+ * Check session content when a policy explicitly turns `sessionContent` on: `clean` passes;
+ * `tainted` or `unknown` (including a presentation with no device statement) yields
+ * `session_content_tainted` or `session_content_unknown`.
  */
 export function sessionContentStepUp(view: VerifiedView): string[] {
   const content = view.extensions?.sessionContent ?? 'unknown';
@@ -122,11 +122,19 @@ export function sessionContentStepUp(view: VerifiedView): string[] {
 }
 
 /**
- * Everything a gate-written approval can answer for `policy`: the session-content rule (unless the
- * policy sets `sessionContent: 'off'`), then the policy's own `stepUp` objections, each once.
+ * Objections raised when `policy.sessionContent === 'refuse'` (opt-in hard refusal for tainted or
+ * unknown sessions).
+ */
+export function sessionContentRefusals(policy: GatePolicy, view: VerifiedView): string[] {
+  return policy.sessionContent === 'refuse' ? sessionContentStepUp(view) : [];
+}
+
+/**
+ * Everything a gate-written approval can answer for `policy`: the opt-in session-content step-up
+ * (`sessionContent: 'step_up'`), then the policy's own `stepUp` objections, each once.
  */
 export function stepUpObjections(policy: GatePolicy, view: VerifiedView): string[] {
-  const out = policy.sessionContent === 'off' ? [] : sessionContentStepUp(view);
+  const out = policy.sessionContent === 'step_up' ? sessionContentStepUp(view) : [];
   for (const r of policy.stepUp?.(view) ?? []) if (!out.includes(r)) out.push(r);
   return out;
 }

@@ -72,8 +72,8 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
   const { gate, policies, nonceStore } = o;
   const payments = o.payments ?? {};
   return async (req, res) => {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     try {
+      const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       if (req.method === 'GET' && url.pathname === REQUESTER_WELL_KNOWN_PATH) {
         json(res, 200, gate.wellKnownDocument());
         return;
@@ -87,7 +87,7 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
             slug: p.slug, name: p.name, action: p.action, description: p.description, predicates: p.predicates,
             ...(p.disclosures && p.disclosures.length > 0 ? { disclosures: p.disclosures } : {}),
             mode: gate.modeOf(p),
-            session_content: p.sessionContent === 'off' ? 'off' : 'step_up',
+            session_content: p.sessionContent ?? 'off',
             ...(p.requireDeviceBinding ? { require_device_binding: true } : {}),
             ...(payments[p.slug] ? { payment: true } : {}),
             challenge: `POST /gates/${p.slug}/challenge`, decide: `POST /gates/${p.slug}/decide`, resource: `/gates/${p.slug}/resource`,

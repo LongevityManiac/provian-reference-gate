@@ -57,8 +57,8 @@ export async function main(): Promise<void> {
   let feedStatus = 'no standing feed configured: bound-session windows are off, every request presents afresh';
   if (h.feedUrl) {
     const feed = new StandingFeedSubscriber({
-      baseUrl: h.feedUrl, jwks: () => gate.presentationKeys(), registry: sessions,
-      cursorStore: createSharedFeedCursorStore(stores.state, h.feedUrl),
+      baseUrl: h.feedUrl, jwks: () => gate.presentationKeys(), refreshJwks: () => gate.refreshPresentationKeys(),
+      registry: sessions, cursorStore: createSharedFeedCursorStore(stores.state, h.feedUrl),
       maxStalenessSeconds: h.feedMaxStalenessSeconds,
     });
     feed.start(h.feedPollSeconds, (r) => { if (r.status !== 'fresh') console.warn(`[reference-gate] standing feed ${r.status}: ${r.reason}`); });
@@ -72,7 +72,7 @@ export async function main(): Promise<void> {
     console.log(`[reference-gate] relay: ${gate.relayUrl} (relay verify ${env.relayVerify ? 'on' : 'off'})`);
     console.log(`[reference-gate] state: ${stores.where}`);
     console.log(`[reference-gate] ${feedStatus}`);
-    for (const p of Object.values(policies)) console.log(`[reference-gate] policy ${p.slug}: ${p.predicates.length} predicates${p.disclosures?.length ? `, ${p.disclosures.length} named disclosure(s)` : ''}, mode ${gate.modeOf(p)}${p.requireDeviceBinding ? ', device binding required' : ''}${p.sessionContent === 'off' ? ', session-content step-up off' : ''}${payments[p.slug] ? ', paid' : ''}`);
+    for (const p of Object.values(policies)) console.log(`[reference-gate] policy ${p.slug}: ${p.predicates.length} predicates${p.disclosures?.length ? `, ${p.disclosures.length} named disclosure(s)` : ''}, mode ${gate.modeOf(p)}${p.requireDeviceBinding ? ', device binding required' : ''}${p.sessionContent && p.sessionContent !== 'off' ? `, session-content ${p.sessionContent}` : ''}${payments[p.slug] ? ', paid' : ''}`);
   });
 }
 

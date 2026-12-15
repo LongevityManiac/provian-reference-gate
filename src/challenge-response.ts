@@ -43,7 +43,26 @@ import type { SessionWindow } from './sessions.js';
 import { compactPresentationToken, decodePresentationToken } from '@provian/agent-sdk';
 
 export const PROVIAN_CHALLENGE_HEADER = 'provian-challenge';
+export const PROVIAN_APPROVAL_HEADER = 'provian-approval';
 export const PRESENTATION_EXTENSION_KEY = 'provian-presentation';
+
+/** Parse base64url JSON `{ receipt, action }` from `Provian-Approval`. Returns null if absent or malformed. */
+export function parseApprovalHeader(value: string | undefined): { readonly receipt: unknown; readonly action: unknown } | null {
+  if (value === undefined) return null;
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(value.trim(), 'base64url').toString('utf8'));
+    if (!isRecord(parsed) || !('receipt' in parsed) || !('action' in parsed)) return null;
+    return { receipt: parsed.receipt, action: parsed.action };
+  } catch {
+    return null;
+  }
+}
+
+/** True when `authority` (normalized host, ignoring default HTTP/HTTPS ports) equals `domain`. */
+export function authorityMatchesDomain(authority: string, domain: string): boolean {
+  const clean = authority.trim().toLowerCase().replace(/:(?:80|443)$/, '');
+  return clean === domain.trim().toLowerCase();
+}
 
 export function encodeChallengeHeader(envelope: GateChallengeEnvelope): string {
   return Buffer.from(JSON.stringify(envelope), 'utf8').toString('base64url');
@@ -149,6 +168,7 @@ function committedThumbprint(recorded: Decision, token: string): string | null {
  * `headers`) or `respond` (send `response` as is).
  */
 export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: SignedRequest, o: AuthorizeOptions): Promise<RequestAuthorization> {
+  if (!authorityMatchesDomain(req.authority, gate.domain)) return refuse(401, 'authority_mismatch');
   const now = gate.nowSeconds();
   const mode = gate.modeOf(policy);
   const policyFingerprint = gate.policyFingerprint(policy);
@@ -199,19 +219,53 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
     // twice. Anything else is decided afresh (and a second decision of a used token blocks).
     const recorded = await gate.recordedDecision(policy, token);
     const reuse = recorded !== null && committedThumbprint(recorded, token) === keyid && recorded.mode === mode && recorded.approval === undefined;
-    const decision = reuse ? recorded : await gate.decide(policy, token, { requestKeyThumbprint: keyid, ...(o.approval ? { approval: o.approval } : {}) });
+    const rawApproval = requestHeader(req, PROVIAN_APPROVAL_HEADER);
+    const headerApproval = rawApproval !== undefined ? parseApprovalHeader(rawApproval) ?? undefined : undefined;
+    const approval = o.approval ?? headerApproval;
+    const decision = reuse ? recorded : await gate.decide(policy, token, { requestKeyThumbprint: keyid, ...(approval ? { approval } : {}) });
     const headers: Record<string, string> = decision.link ? { link: decision.link } : {};
     if (decision.decision !== 'allow') return refuse(403, decision.reasons[0] ?? 'blocked', decision, headers);
+    let window: SessionWindow | null = null;
+    let windowNotOpened: string | undefined;
     if (reuse) {
-      // The standing feed may have ended this presenter's handle or device since the decision.
-      const ended = await gate.sessions.refusalsFor(decision.binding?.standing_handle ?? null,
-        decision.binding?.device?.bound === true ? decision.binding.device.device_ref : null, now);
+      const decidedAt = Math.floor(Date.parse(decision.at) / 1000);
+      if (!Number.isFinite(decidedAt) || now >= decidedAt + gate.sessions.ttlSeconds) {
+        return mode === 'monitor' ? monitorAdmit('session_expired', keyid) : challenge('session_expired');
+      }
+      // The standing feed may have ended this presenter's handle or device, or posted an adverse event, since the decision.
+      const handle = decision.binding?.standing_handle ?? null;
+      const deviceRef = decision.binding?.device?.bound === true ? decision.binding.device.device_ref : null;
+      const ended = await gate.sessions.refusalsFor(handle, deviceRef, now);
       if (ended.length > 0) return refuse(403, ended[0] as string);
+      if (await gate.sessions.rerunRequiredFor(handle, decidedAt, now)) return challenge('session_rerun_required');
+      const firstResourceUse = await gate.claimResourceReuse(policy, token, decision);
+      if (!firstResourceUse) {
+        const found = await gate.sessions.find(keyid, policy.slug, now, policyFingerprint);
+        if (!found.ok) return mode === 'monitor' ? monitorAdmit(found.reason, keyid) : challenge(found.reason);
+        window = found.window;
+      } else if (decision.would_have === 'allow' && decision.presentation) {
+        const blocked = gate.sessions.windowsBlockedBy(now);
+        if (decision.approval !== undefined) windowNotOpened = 'step_up_admits_once';
+        else if (blocked) windowNotOpened = blocked;
+        else if (handle == null) windowNotOpened = 'standing_handle_absent';
+        else {
+          window = await gate.sessions.open({
+            thumbprint: keyid, jwk: sig.jwk, presentation_id: decision.presentation.id, handle,
+            device_ref: deviceRef, policy: policy.slug,
+          }, now, { policyFingerprint, decidedAt });
+          if (!window) windowNotOpened = 'session_window_unavailable';
+        }
+      }
+      await gate.decideWithoutPresentation(policy, {
+        via: 'window',
+        reason: `reuse: recorded decision for presentation ${decision.presentation?.id ?? 'unknown'}`,
+        requestKeyThumbprint: keyid,
+        windowPresentationId: decision.presentation?.id ?? null,
+      });
+      return paid({ outcome: 'admit', via: 'presentation', decision, window, ...(windowNotOpened ? { windowNotOpened } : {}), headers });
     }
     // A window opens only on a genuine allow (never on a monitor admission of what would block, and
     // never on a step-up a single-use approval admitted).
-    let window: SessionWindow | null = null;
-    let windowNotOpened: string | undefined;
     if (decision.would_have === 'allow' && decision.presentation) {
       const blocked = gate.sessions.windowsBlockedBy(now);
       if (decision.approval !== undefined) windowNotOpened = 'step_up_admits_once';
@@ -260,6 +314,7 @@ export function x402FacilitatorVerifier(facilitatorUrl: string, fetchFn: typeof 
     try { payload = JSON.parse(Buffer.from(header, 'base64').toString('utf8')); } catch { return 'unpaid'; }
     if (!isRecord(payload)) return 'unpaid';
     const accepted = payload.accepted;
+    if (!isRecord(accepted)) return 'unpaid';
     const requirement = accepts.find((a) => canonicalJson(a) === canonicalJson(accepted));
     if (!requirement) return 'unpaid';
     const call = async (path: string): Promise<Record<string, unknown> | null> => {

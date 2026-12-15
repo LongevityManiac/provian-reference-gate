@@ -165,3 +165,35 @@ test('payment: verified per request; unpaid is 402; no verifier means a paid res
   const noVerifier = await s.authorize(s.signed(), { accepts });
   assert.ok(noVerifier.outcome === 'respond' && noVerifier.reason === 'payment_unverifiable');
 });
+
+test('H-2, H-5, M-2, L-4: resource reuse checks TTL/feed/rerun, rejects cross-gate Host, missing accepted is unpaid, default maxHeadAgeSeconds = 900', async () => {
+  // L-5: SessionRegistry default maxHeadAgeSeconds is 900 (not Infinity).
+  const defaultReg = new SessionRegistry();
+  defaultReg.setFeedHealth({ state: 'fresh', head_generated_at: 1000 });
+  assert.equal(defaultReg.windowsBlockedBy(1900), null);
+  assert.equal(defaultReg.windowsBlockedBy(1901), 'session_feed_stale');
+
+  // M-2: cross-gate Host replay is refused even with matching signature over that wrong @authority.
+  const s = await setup({ feed: true });
+  const wrongHostReq = { method: 'GET', authority: 'evil-other-gate.example', path: '/gates/counterparty-onboarding/resource', headers: {} as Record<string, string> };
+  const wrongHostSigned = { ...wrongHostReq, headers: signRequest(wrongHostReq, { privateKey: s.rk.privateKey, keyid: s.rk.thumbprint, created: NOW }) };
+  const m2 = await s.authorize(wrongHostSigned);
+  assert.equal(m2.outcome, 'respond');
+  if (m2.outcome === 'respond') assert.equal(m2.reason, 'authority_mismatch');
+
+  // H-2: a token already redeemed at /resource cannot keep reusing past absent/stale feed on a second request with Provian-Presentation.
+  const token = s.present(await challengeHeader(s), { request_key_thumbprint: s.rk.thumbprint, standing_handle: HANDLE, device: DEVICE });
+  const firstAdmit = await s.authorize(s.signed({ 'Provian-Presentation': token, 'Provian-Request-Key': s.rkHeader }));
+  assert.equal(firstAdmit.outcome, 'admit');
+  s.feed!.append([{ kind: 'adverse_event', handle: HANDLE }]);
+  await s.sub!.poll();
+  const secondReuse = await s.authorize(s.signed({ 'Provian-Presentation': token, 'Provian-Request-Key': s.rkHeader }));
+  assert.equal(secondReuse.outcome, 'respond');
+  if (secondReuse.outcome === 'respond') assert.equal(secondReuse.reason, 'session_rerun_required');
+
+  // L-4: PAYMENT-SIGNATURE omitting `accepted` returns unpaid (402), not payment_unverifiable.
+  const { x402FacilitatorVerifier } = await import('../challenge-response.js');
+  const verifier = x402FacilitatorVerifier('https://facilitator.example', async () => { throw new Error('should not fetch'); });
+  const badPayHdr = Buffer.from('{}', 'utf8').toString('base64');
+  assert.equal(await verifier({ method: 'GET', authority: DOMAIN, path: '/', headers: { 'payment-signature': badPayHdr } }, [{ scheme: 'exact', amount: '1' }]), 'unpaid');
+});
