@@ -197,3 +197,20 @@ test('H-2, H-5, M-2, L-4: resource reuse checks TTL/feed/rerun, rejects cross-ga
   const badPayHdr = Buffer.from('{}', 'utf8').toString('base64');
   assert.equal(await verifier({ method: 'GET', authority: DOMAIN, path: '/', headers: { 'payment-signature': badPayHdr } }, [{ scheme: 'exact', amount: '1' }]), 'unpaid');
 });
+
+test('stale feed suspends reuse, fresh head recovers, rotation or revocation requires new proof', async () => {
+  for (const event of [{ kind: 'key_rotated', handle: HANDLE },
+    { kind: 'device_revoked', handle: HANDLE, device_ref: DEVICE.device_ref }] as const) {
+    const s = await setup({ feed: true });
+    const token = s.present(await challengeHeader(s), { request_key_thumbprint: s.rk.thumbprint, standing_handle: HANDLE, device: DEVICE });
+    const first = await s.authorize(s.signed({ 'Provian-Presentation': token, 'Provian-Request-Key': s.rkHeader }));
+    assert.ok(first.outcome === 'admit' && first.window);
+    s.sessions.setFeedHealth({ state: 'stale', reason: 'feed_head_stale' });
+    assert.equal((await s.authorize(s.signed())).outcome, 'respond');
+    await s.sub!.poll();
+    assert.equal((await s.authorize(s.signed())).outcome, 'admit');
+    s.feed!.append([event]);
+    await s.sub!.poll();
+    assert.equal((await s.authorize(s.signed())).outcome, 'respond');
+  }
+});

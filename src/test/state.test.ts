@@ -4,10 +4,13 @@
  * Storage (several instances). Every passing case has a RED twin: the in-memory store, which a
  * restart or a second instance cannot read, shows the same checks detect the loss.
  */
+import { forgeApprovalReceipt } from '../illustrative/approval-fixture.js';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { createHash } from 'node:crypto';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, linkSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -477,4 +480,65 @@ test('a token is the same token in its full and compact forms; RED: any other ch
   assert.equal(tokenSha256(compactPresentationToken(token)), tokenSha256(token));
   assert.equal(tokenSha256(`  ${token}\n`), tokenSha256(token));
   assert.notEqual(tokenSha256(tokenFor(w, env)), tokenSha256(token));
+});
+
+test('an answer cannot carry extra authority to a restarted instance with different trusted keys or policy', async () => {
+  const w = world();
+  for (const backend of [directoryBackend(), gcsBackend()]) {
+    const first = await gateOver(w, backend);
+    const token = tokenFor(w, await first.issueChallenge(policy));
+    assert.equal((await first.decide(policy, token)).decision, 'allow');
+    const restart = await gateOver(w, backend);
+    assert.equal((await restart.recordedDecision(policy, token))?.decision, 'allow');
+    const rotated = await gateOver(w, backend, { jwks: makeIssuer('replacement').jwks });
+    assert.notEqual((await rotated.recordedDecision(policy, token))?.decision, 'allow');
+    assert.notEqual((await restart.recordedDecision({ ...policy, revision: 'new-policy' }, token))?.decision, 'allow');
+  }
+});
+
+
+// Synthetic downstream resource. Publishing one immutable allocation IS the
+// complete effect here. A remote service would need its own atomic deduplication.
+test('two replicas accept one approval once, and retries publish at most one allocation across restart', async () => {
+  const p = { ...policy, stepUpScope: 'read_only' };
+  const w = world(), store = gcsBackend();
+  const replica = () => gateOver(w, store, { modes: { [p.slug]: 'step_up' } });
+  const a = await replica(), b = await replica(), presenter = makePresenter();
+  const proof = async (gate: Gate) => {
+    const c = await gate.issueChallenge(p);
+    return forgeReputationToken({ issuer: w.issuer, presenter, nowSeconds: NOW,
+      facts: { ...GOOD, 'continuity.active_days': 0 },
+      challenge: { audience: c.audience, challenge: c.challenge, expiresAt: c.expiresAt as number,
+        predicates: c.predicates ?? [], requester: { type: 'domain', id: DOMAIN } },
+      extraPayload: { session_content: 'clean', device: { bound: true, scheme: 'secure_enclave_p256',
+        non_exportability: 'asserted', device_ref: 'devref_0123456789abcdef', continuity_days: 40,
+        witnessed_share_bps: 6000, bound_via: 'registration' } } });
+  };
+  const first = await a.decide(p, await proof(a));
+  assert.equal(first.decision, 'block');
+  const action = first.step_up!.action;
+  assert.ok(action);
+  const receipt = await forgeApprovalReceipt(w.issuer, action, [privateKeyToAccount(generatePrivateKey())]);
+  const decide = async (g: Gate) => g.decide(p, await proof(g), { approval: { receipt, action } });
+  const results = await Promise.all([decide(a), decide(b)]);
+  assert.equal(results.filter(d => d.decision === 'allow').length, 1);
+  assert.ok(results.some(d => d.reasons.includes('step_up_approval_refused: gate_action_replayed')));
+  const restarted = await replica();
+  assert.equal((await decide(restarted)).decision, 'block');
+  const destination = temp();
+  assert.equal(readdirSync(destination).length, 0, 'no execution follows from admission alone');
+  const execute = (d: Decision) => {
+    if (d.decision !== 'allow' || d.scope !== 'read_only' || !d.approval) return false;
+    const id = createHash('sha256').update(d.approval.request_id).digest('hex');
+    const file = path.join(temp(), 'candidate');
+    writeFileSync(file, JSON.stringify({ id, scope: d.scope }), { mode: 0o600 });
+    try { linkSync(file, path.join(destination, id)); return true; }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false; throw e; }
+  };
+  const accepted = results.find(d => d.decision === 'allow')!;
+  assert.equal(execute(first), false);
+  assert.equal(execute(accepted), true);
+  assert.equal(execute(structuredClone(accepted)), false, 'retry after lost response');
+  assert.equal(readdirSync(destination).length, 1);
+  assert.equal(JSON.parse(readFileSync(path.join(destination, readdirSync(destination)[0]!), 'utf8')).scope, 'read_only');
 });

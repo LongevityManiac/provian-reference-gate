@@ -1,6 +1,6 @@
 import { test, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -350,4 +350,25 @@ test('RED — empty 204 anchor responses are handled without escaping the async 
     transport.mock.restore(); syncBuiltinESMExports(); server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('separate receipt roots, restore after loss and verify with only the original trusted key', async () => {
+  const a = await setup(), b = await setup(), backup = temp(), restored = temp();
+  for (const s of [a, b]) {
+    const answer = s.token(await s.gate.issueChallenge(counterpartyOnboarding));
+    assert.equal((await s.gate.decide(counterpartyOnboarding, answer)).decision, 'allow');
+  }
+  const original = entries(a.dir)[0]!;
+  assert.equal(entries(b.dir).length, 1);
+  assert.notEqual(entries(b.dir)[0]!.record.token, original.record.token);
+  cpSync(a.dir, backup, { recursive: true });
+  rmSync(a.dir, { recursive: true });
+  cpSync(backup, restored, { recursive: true });
+  const copy = entries(restored)[0]!;
+  assert.deepEqual(copy, original);
+  assert.equal((await reverifyAdmission(copy, a.key.publicJwk, counterpartyOnboarding)).policy_check, 'matches');
+  await assert.rejects(reverifyAdmission(copy, b.key.publicJwk), /untrusted gate key/);
+  rmSync(restored, { recursive: true });
+  assert.throws(() => entries(restored), /ENOENT/);
+  assert.equal(entries(b.dir).length, 1);
 });
