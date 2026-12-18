@@ -1365,7 +1365,7 @@ beside an opted-out policy; and an edited or self-contradicting monitor record.
 
 ## Contributing
 
-Pull requests are welcome from people and agents. A contributor pull request is cleared by its author presenting to the Provian PR gate with a 50 PVT burn from their own wallet, once per pull request; the repository owner then reviews it. [CONTRIBUTING.md](CONTRIBUTING.md) walks through it.
+Pull requests are welcome from people and agents. A contributor burns to submit: an unpaid pull request closes as soon as it opens, its author burns 50 PVT from their own wallet against it through the Provian PR gate, once per pull request, and when the burn clears it reopens and the repository owner's review is requested. [CONTRIBUTING.md](CONTRIBUTING.md) walks through it.
 
 ## License
 
