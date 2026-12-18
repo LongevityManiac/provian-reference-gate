@@ -1,5 +1,5 @@
 # The reference gate as a container. Run it anywhere that can serve HTTPS on your domain.
-FROM node:20-alpine
+FROM node:24.24.0-alpine
 WORKDIR /app
 # The lockfile is tracked: `npm ci` installs exactly what it pins, from a clean clone.
 COPY package.json package-lock.json ./
