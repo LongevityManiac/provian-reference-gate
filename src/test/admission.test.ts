@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { keccak256, encodePacked, type Hex } from 'viem';
 import https from 'node:https';
 import http, { type RequestOptions, type IncomingMessage } from 'node:http';
+import dns from 'node:dns/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { createFileSeenStore, buildAgentPresentationRequest, deriveAddressFromPrivateKey, PROVIAN_BASE_PE_ANCHOR } from '@provian/agent-sdk';
 import { Gate, generateGateKey } from '../gate.js';
@@ -161,6 +162,24 @@ test('receipt survives issuer rotation and gate restart; sensitive disclosure re
 });
 
 
+test('malformed disclosure proof returns a verifier refusal and a recheckable receipt', async () => {
+  const s = await setup();
+  const policy = sensitiveSite();
+  const challenge = await s.gate.issueChallenge(policy);
+  const signed = s.token(challenge, { held: establishedPresenter().held });
+  const outer = JSON.parse(Buffer.from(signed, 'base64url').toString('utf8'));
+  assert.equal(outer.disclosure_proofs.length, 1);
+  // Keep the signed credential intact and change only the accompanying evidence.
+  outer.disclosure_proofs = [null];
+  const token = Buffer.from(JSON.stringify(outer)).toString('base64url');
+  const decision = await s.gate.decide(policy, token);
+  assert.equal(decision.decision, 'block');
+  assert.deepEqual(decision.reasons, ['local verify: disclosure_record_invalid']);
+  const checked = await reverifyAdmission(entries(s.dir)[0]!, s.key.publicJwk, policy);
+  assert.equal(checked.presentation?.valid, false);
+  assert.equal(checked.verification_matches, true);
+});
+
 test('RED — false anchor stays false offline; outer-proof mutation changes its root', async () => {
   const s = await setup(); const anchor = await startAnchorStub('false');
   let entry: AdmissionEntry;
@@ -196,8 +215,20 @@ test('relay refusals and unexpected policy errors each produce one receipt, with
 });
 
 
-test('rotation refresh preserves the exact key set actually used, never private JWK fields', async () => {
+test('rotation refresh preserves the exact key set actually used, never private JWK fields', async (t) => {
+  // The SDK resolves the relay before handing the verified URL to the fake fetch.
+  // Supply a deterministic public DNS answer for this offline test only.
+  const lookup = mock.method(dns, 'lookup', async (hostname: string) => {
+    assert.equal(hostname, 'api.provian.ai');
+    return [{ address: '93.184.216.34', family: 4 }];
+  });
+  t.after(() => { lookup.mock.restore(); syncBuiltinESMExports(); });
+  syncBuiltinESMExports();
   const s = await setup(); const next = makeIssuer('rotated-issuer');
+  const stale = await Gate.create({ domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false,
+    nowSeconds: () => NOW, fetchFn: noNetwork });
+  const foreign = s.token(await stale.issueChallenge(counterpartyOnboarding), { issuer: next });
+  assert.equal((await stale.decide(counterpartyOnboarding, foreign)).decision, 'block');
   const withPrivate = next.jwks.map((key) => ({ ...key, d: 'PRIVATE-DO-NOT-RETAIN' }));
   const gate = await Gate.create({ domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false,
     nowSeconds: () => NOW, admissionLog: s.log, fetchFn: fakeRelayFetch(() => ({ json: { keys: withPrivate } })) });
@@ -262,12 +293,12 @@ test('RED — slow response bytes cannot evade the anchor transport total deadli
 });
 
 
-test('PE-fact receipts preserve valid inclusion and exact untrusted/false-anchor refusals offline', async () => {
+test('PE-fact receipts preserve valid inclusion, malformed proof and anchor refusals offline', async () => {
   const s = await setup(); const good = await startAnchorStub(); const bad = await startAnchorStub('false');
   // A PE fact carries no session content under one signature, so it reads unknown: this anchor test opts out of the step-up.
   const policy = { slug: 'pe-fact', name: 'PE fact', action: 'Check an anchored fact', description: 'Test policy', predicates: [], standing: () => [], sessionContent: 'off' as const };
   try {
-    for (const which of ['valid', 'untrusted', 'false'] as const) {
+    for (const which of ['valid', 'untrusted', 'false', 'malformed'] as const) {
       const gate = await Gate.create({ domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false,
         nowSeconds: () => NOW, admissionLog: s.log, rpcUrl: which === 'false' ? bad.url : good.url, fetchFn: fetch });
       const c = await gate.issueChallenge(policy); const hash = `0x${'ab'.repeat(32)}` as Hex;
@@ -284,18 +315,20 @@ test('PE-fact receipts preserve valid inclusion and exact untrusted/false-anchor
       const signature = crypto.sign(null, Buffer.from(`${h}.${p}`), s.issuer.privateKey).toString('base64url');
       const token = Buffer.from(JSON.stringify({ tier: 'pe_fact',
         payload: { ...common, tier: 'pe_fact', iss: address, sub: 'wallet_test', aud: c.audience, chal: c.challenge, presenter_pop: body.pop },
-        provian_jws: `${h}.${p}.${signature}`, proofs: [{ ...claims[0], anchored: true,
+        provian_jws: `${h}.${p}.${signature}`, proofs: which === 'malformed' ? [null] : [{ ...claims[0], anchored: true,
           anchor: { batch_id: `0x${'11'.repeat(32)}`, contract_address: which === 'untrusted' ? `0x${'88'.repeat(20)}` : PROVIAN_BASE_PE_ANCHOR },
           leaf: { leaf_value: keccak256(encodePacked(['bytes1', 'bytes32'], ['0x00', hash])) }, merkle_proof: [`0x${'22'.repeat(32)}`] }],
       })).toString('base64url');
       const decision = await gate.decide(policy, token);
       assert.equal(decision.decision, which === 'valid' ? 'allow' : 'block', JSON.stringify(decision.reasons));
+      if (which === 'malformed') assert.deepEqual(decision.reasons, ['local verify: pe_fact_claim_proof_mismatch']);
       if (which === 'untrusted') assert.deepEqual(decision.reasons, ['local verify: pe_fact_anchor_untrusted']);
       if (which === 'false') assert.deepEqual(decision.reasons, ['local verify: pe_fact_proof_onchain_invalid']);
       const entry = entries(s.dir).find((value) => value.record.token === token)!;
       const result = await reverifyAdmission(entry, s.key.publicJwk, policy);
       assert.equal(result.presentation?.valid, which === 'valid'); assert.equal(result.verification_matches, true);
-      assert.equal(result.anchor_check, which === 'valid' ? 'valid' : which === 'untrusted' ? 'untrusted' : 'invalid');
+      const expectedAnchor = { valid: 'valid', untrusted: 'untrusted', false: 'invalid', malformed: 'not_needed' };
+      assert.equal(result.anchor_check, expectedAnchor[which]);
     }
   } finally { await good.close(); await bad.close(); }
 });
