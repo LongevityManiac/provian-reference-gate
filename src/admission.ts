@@ -193,6 +193,22 @@ export interface ModeChangeReverification {
   readonly at: string;
 }
 
+// Read only. Older signed reports used a different heading, two sentences and two
+// example descriptions. Reconstruct those exact bytes from the same verified inputs.
+// Never translate a submitted receipt or relax comparison of rules or outcomes.
+function historicalDescription(policy: GatePolicy): string {
+  if (policy.slug === 'counterparty-onboarding') return policy.description.replace('a human beneficiary is linked', 'a person answers for it');
+  if (policy.slug === 'repository-merge') return policy.description.replace('a human beneficiary is linked', 'a person is accountable for it');
+  return policy.description;
+}
+
+function historicalReport(report: ReturnType<typeof buildReport>): string {
+  return admissionCanonicalJson(report)
+    .replace('"heading":"Human links"', '"heading":"Accountable human"')
+    .replaceAll('A human beneficiary is linked', 'A person is linked to this agent and answers for it')
+    .replaceAll('No human beneficiary is linked', 'No person is linked to this agent or answers for it');
+}
+
 /**
  * Re-check the would-have of a request admitted without a presentation: no token and no challenge;
  * `monitor` — admitted only in monitor mode, `would_have` block, the recorded reason among the
@@ -213,7 +229,8 @@ function reverifyWithoutPresentation(record: AdmissionRecord, receiptValid: bool
   if (policy) {
     const descriptor = { slug: policy.slug, name: policy.name, action: policy.action, description: policy.description,
       predicates: policy.predicates, ...(policy.disclosures ? { disclosures: policy.disclosures } : {}) };
-    consistent &&= admissionCanonicalJson(descriptor) === admissionCanonicalJson(record.policy) && d.policy === policy.slug;
+    if (String(d.report?.sections?.[1]?.heading) === 'Accountable human') descriptor.description = historicalDescription(policy);
+    consistent &&= d.policy === policy.slug && admissionCanonicalJson(descriptor) === admissionCanonicalJson(record.policy);
   }
   return {
     kind: 'admission', receipt_valid: receiptValid, challenge: 'unavailable', presentation: null,
@@ -268,6 +285,8 @@ export async function reverifyAdmission(entry: AdmissionEntry | ModeChangeEntry,
   if (policy && presentation?.valid && record.verification.local?.valid) {
     const descriptor = { slug: policy.slug, name: policy.name, action: policy.action, description: policy.description,
       predicates: policy.predicates, ...(policy.disclosures ? { disclosures: policy.disclosures } : {}) };
+    const historical = String(record.decision.report?.sections?.[1]?.heading) === 'Accountable human';
+    if (historical) descriptor.description = historicalDescription(policy);
     if (admissionCanonicalJson(descriptor) !== admissionCanonicalJson(record.policy)) policyCheck = 'mismatch';
     else {
       const view: VerifiedView = { tier: presentation.tier, presentationId: presentation.presentationId,
@@ -291,7 +310,7 @@ export async function reverifyAdmission(entry: AdmissionEntry | ModeChangeEntry,
         gateStateReasons: ctx?.gate_state_reasons ?? [], approval,
       });
       const report = buildReport({ policy, view, decision: evaluation.decision, reasons: evaluation.reasons, nowSeconds: record.verified_at_seconds });
-      policyCheck = evaluation.decision === record.decision.decision && admissionCanonicalJson(report) === admissionCanonicalJson(record.decision.report) &&
+      policyCheck = evaluation.decision === record.decision.decision && (historical ? historicalReport(report) : admissionCanonicalJson(report)) === admissionCanonicalJson(record.decision.report) &&
         (record.decision.would_have === undefined || record.decision.would_have === evaluation.would_have) &&
         admissionCanonicalJson(adverseStandingOf(view.standing)) === admissionCanonicalJson(record.decision.standing) ? 'matches' : 'mismatch';
     }

@@ -223,7 +223,7 @@ export interface Decision {
   /** Adverse standing — shown in every decision over a verified presentation. */
   readonly standing: AdverseStanding | null;
   readonly verification: VerificationRecord | null;
-  /** The decision read as sentences — Identity, Accountable human, Witnessed history, Standing,
+  /** The decision read as sentences — Identity, Human links, Witnessed history, Standing,
    *  Counterparties, Money witnessed — then the decision and its reason. Never a bare allow/block. */
   readonly report: GateReport;
 }

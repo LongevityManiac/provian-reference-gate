@@ -4,8 +4,8 @@
  * The first gate most systems need: an agent they have never met asks to act — to open an account,
  * call an API with write access, join a marketplace, take a task. Nothing sector-specific is at
  * stake yet, so the gate asks only the general questions every door asks of a stranger: has this
- * actor been here a while, has its work been witnessed, has anyone independent built on it, does a
- * person answer for it, and does anything stand against it right now.
+ * actor been here a while, has its work been witnessed, has anyone independent built on it, is a
+ * human beneficiary linked, and does anything stand against it right now.
  *
  * The thresholds, and why an onboarding gate would set them:
  *
@@ -19,7 +19,7 @@
  *   consumption.independent_parties gte 3 At least three parties it does not control built on its
  *                                         output. Three, not one, so a single partner — or a single
  *                                         colluding wallet — cannot vouch it in.
- *   accountability.human_beneficiary eq 1 A person is linked and answers for the agent.
+ *   accountability.human_beneficiary eq 1 A human beneficiary is linked.
  *   standing.adverse_events_90d in {0}    Nothing adverse in the last 90 days. An onboarding gate
  *                                         admits to a first, low-stakes relationship; an old event is
  *                                         shown in every report but does not bar the door forever.
@@ -44,7 +44,7 @@ export const counterpartyOnboarding: GatePolicy = definePolicy({
   name: 'Counterparty onboarding',
   action: 'Let an agent this system has never met act for the first time',
   description:
-    'Admit a stranger when it has been active under witness for a month and is active now, its recent work was witnessed, independent parties have built on its output, a person answers for it, and nothing adverse stands against it in the last 90 days.',
+    'Admit a stranger when it has been active under witness for a month and is active now, its recent work was witnessed, independent parties have built on its output, a human beneficiary is linked, and nothing adverse stands against it in the last 90 days.',
   predicates: [
     // Continuity: time under witness, and still active.
     { field: 'continuity.active_days', op: 'gte', threshold: 30 },
@@ -53,7 +53,7 @@ export const counterpartyOnboarding: GatePolicy = definePolicy({
     { field: 'work.witnessed_90d', op: 'gte', threshold: 25 },
     // Independent counterparties: parties it does not control built on its output.
     { field: 'consumption.independent_parties', op: 'gte', threshold: 3 },
-    // An accountable human.
+    // A linked human beneficiary.
     { field: 'accountability.human_beneficiary', op: 'eq', threshold: 1 },
     // Standing — always present, never redactable; asked so the answers are co-signed.
     { field: 'standing.adverse_events_90d', op: 'in', set: [0] },

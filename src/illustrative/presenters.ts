@@ -10,7 +10,7 @@
  *                independent parties, independent parties building on its output, every act of its
  *                last 90 days run on a GCE Confidential VM under the measured Provian observer (so
  *                attested under the Google root, one launch measurement, one region — and sealed in
- *                the top witness class), a person who answers for it, a clearance credential it can
+ *                the top witness class), a linked human beneficiary, a clearance credential it can
  *                disclose — and one adverse event, a bond it posted that expired, more than 90 and
  *                fewer than 365 days ago. That event is in every presentation it makes and every
  *                report a gate writes.

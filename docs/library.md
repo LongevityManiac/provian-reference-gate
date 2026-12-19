@@ -5,6 +5,10 @@ the standalone service. Publish `gate.wellKnownDocument()` on the named domain; 
 `await gate.issueChallenge(policy)` and call `await gate.decide(policy, exactToken)` on return.
 The returned `Decision` carries the six-heading report. Unknown, false or failed is BLOCK.
 
+For operations that require separate authority or independent measurements, integrate
+[executeWithEvidence](receiver-evidence.md) at the receiving endpoint. A baseline
+decision alone cannot establish these facts.
+
 ## Gate state: restarts and several instances
 
 A `GateStateStore` keeps every issued challenge (until its deadline plus clock skew) and the one

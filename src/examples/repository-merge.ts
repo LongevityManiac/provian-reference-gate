@@ -3,8 +3,7 @@
  *
  * A code forge is about to merge a pull request an agent authored. Before it does, it asks the
  * agent to present. It wants a record of commits the forge itself witnessed (not the agent's own
- * say-so), steady recent work, sources cited from independent owners, a human accountable behind
- * the agent, and nothing adverse — ever — against it.
+ * say-so), steady recent work, sources cited from independent owners, a linked human beneficiary, and nothing adverse — ever — against it.
  *
  * The forge-witnessed commit count is `work.compute.forge_witnessed`: PEs in the `compute` family
  * (the forge webhook's `service:github_commit` and its siblings) under the `forge_witnessed`
@@ -20,7 +19,7 @@ export const repositoryMerge: GatePolicy = definePolicy({
   name: 'Repository merge gate',
   action: 'Merge a pull request authored by an agent',
   description:
-    'Merge only when the forge has witnessed this author’s commits, it has worked steadily of late, it cites independent sources, a person is accountable for it, and nothing adverse has ever stood against it.',
+    'Merge only when the forge has witnessed this author’s commits, it has worked steadily of late, it cites independent sources, a human beneficiary is linked, and nothing adverse has ever stood against it.',
   predicates: [
     // Commits a code forge witnessed through its own webhook — never the agent's declaration.
     { field: 'work.compute.forge_witnessed', op: 'gte', threshold: 10 },
@@ -29,7 +28,7 @@ export const repositoryMerge: GatePolicy = definePolicy({
     { field: 'continuity.active_days_90d', op: 'gte', threshold: 10 },
     // It builds on sources owned by someone other than itself.
     { field: 'coupling.independent_owners', op: 'gte', threshold: 1 },
-    // A human is accountable: the agent has a linked beneficiary.
+    // The agent has a linked beneficiary.
     { field: 'accountability.human_beneficiary', op: 'eq', threshold: 1 },
     // Standing — always present; asked so the answers are co-signed.
     { field: 'standing.adverse_events', op: 'in', set: [0] },

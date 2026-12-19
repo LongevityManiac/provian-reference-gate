@@ -5,7 +5,7 @@
  * questions a counterparty actually asks, from the presenter's record, under six headings in a fixed
  * order:
  *
- *   Identity · Accountable human · Witnessed history · Standing · Counterparties · Money witnessed
+ *   Identity · Human links · Witnessed history · Standing · Counterparties · Money witnessed
  *
  * then the decision and its reason. Each line is a sentence over one vocabulary fact, from one of
  * three sources, and the report says which:
@@ -30,7 +30,7 @@ import type { AnsweredPredicate, Predicate, VerifiedView } from './types.js';
 
 export const REPORT_HEADINGS = [
   'Identity',
-  'Accountable human',
+  'Human links',
   'Witnessed history',
   'Standing',
   'Counterparties',
@@ -88,7 +88,7 @@ const TEXT: Readonly<Record<string, FactText>> = {
   'continuity.active_days_90d': { kind: 'count', one: 'active day in the last 90', many: 'active days in the last 90', none: 'No active day in the last 90.' },
   'continuity.registered_devices': { kind: 'count', one: 'registered device', many: 'registered devices', none: 'No registered device.' },
   'continuity.chain_depth': { kind: 'count', one: 'act in its hash chain', many: 'acts in its hash chain', none: 'An empty hash chain: no act has ever been recorded.' },
-  'accountability.human_beneficiary': { kind: 'flag', yes: 'A person is linked to this agent and answers for it.', no: 'No person is linked to this agent or answers for it.' },
+  'accountability.human_beneficiary': { kind: 'flag', yes: 'A human beneficiary is linked.', no: 'No human beneficiary is linked.' },
   'accountability.supervised_turns': { kind: 'count', one: 'turn a person directed', many: 'turns a person directed', none: 'No turn a person directed.' },
   'work.witnessed_90d': { kind: 'count', one: 'act in the last 90 days witnessed by something other than the actor', many: 'acts in the last 90 days witnessed by something other than the actor', none: 'No act in the last 90 days witnessed by anything other than the actor.' },
   'work.compute.forge_witnessed': { kind: 'count', one: 'commit a code forge witnessed', many: 'commits a code forge witnessed', none: 'No commit a code forge witnessed.' },
@@ -109,7 +109,7 @@ const TEXT: Readonly<Record<string, FactText>> = {
 /** The facts each heading reads, in order. Standing is composed from the always-present facts. */
 const SECTION_FIELDS: Readonly<Record<Exclude<ReportHeading, 'Standing'>, readonly string[]>> = {
   'Identity': ['continuity.first_seen_ms', 'continuity.active_days', 'continuity.active_days_90d', 'continuity.registered_devices', 'continuity.chain_depth'],
-  'Accountable human': ['accountability.human_beneficiary', 'accountability.supervised_turns'],
+  'Human links': ['accountability.human_beneficiary', 'accountability.supervised_turns'],
   'Witnessed history': ['work.witnessed_90d', 'work.compute.forge_witnessed', 'work.hardware_rooted_90d', 'share.witness_90d.hardware_rooted'],
   'Counterparties': ['consumption.independent_parties', 'coupling.independent_owners', 'money.independent_payers_90d'],
   'Money witnessed': ['money.witnessed_inbound', 'money.witnessed_inbound_90d', 'money.witnessed_financial_90d', 'money.witnessed_payment_volume_usd_365d', 'money.promises_fulfilled', 'money.promises_defaulted', 'money.escrows_completed_as_provider'],
@@ -141,8 +141,19 @@ function answerSentence(t: FactText, p: AnsweredPredicate): string {
   const yes = p.result;
   const th = p.threshold ?? 0;
   if (t.kind === 'flag') {
-    const holds = p.op === 'eq' ? (th !== 0) === yes : p.op === 'in' ? (p.set ?? []).includes(1) === yes : yes;
-    return holds ? t.yes : t.no;
+    // A predicate may hold for both flag values, or for neither. Never infer a link from that.
+    const matches = (n: number) => {
+      switch (p.op) {
+        case 'eq': return n === th;
+        case 'in': return (p.set ?? []).includes(n);
+        case 'lt': return n < th;
+        case 'lte': return n <= th;
+        case 'gt': return n > th;
+        case 'gte': return n >= th;
+      }
+    };
+    if (matches(0) === matches(1)) return 'This answer does not establish a beneficiary link.';
+    return matches(1) === yes ? t.yes : t.no;
   }
   if (t.kind === 'share') {
     const pct = `${fmt(th / 100)}%`;

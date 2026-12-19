@@ -36,7 +36,7 @@ const allText = (d: Decision): string => d.report.sections.flatMap((s) => s.line
 test('REPORT — six headings, in order, each with at least one sentence, then a decision with a reason', async () => {
   for (const who of [freshPresenter(), establishedPresenter()]) {
     const d = await decideFor(counterpartyOnboarding, who);
-    assert.deepEqual(d.report.sections.map((s) => s.heading), ['Identity', 'Accountable human', 'Witnessed history', 'Standing', 'Counterparties', 'Money witnessed']);
+    assert.deepEqual(d.report.sections.map((s) => s.heading), ['Identity', 'Human links', 'Witnessed history', 'Standing', 'Counterparties', 'Money witnessed']);
     assert.deepEqual([...REPORT_HEADINGS], d.report.sections.map((s) => s.heading));
     for (const s of d.report.sections) assert.ok(s.lines.length > 0 && s.lines.every((l) => l.text.length > 0), s.heading);
     assert.equal(d.report.decision, d.decision === 'allow' ? 'ALLOW' : 'BLOCK');
@@ -246,4 +246,22 @@ test('REPORT RED — even if a raw payment volume reached the gate, the report w
   });
   const money = r.sections.find((s) => s.heading === 'Money witnessed')?.lines.map((l) => l.text) ?? [];
   assert.deepEqual(money, ['7 inbound payments the chain witnessed.']);
+});
+
+test('beneficiary evidence is distinct from running the agent or authorizing a request', async () => {
+  for (const [who, sentence] of [[establishedPresenter(), 'A human beneficiary is linked.'],
+    [freshPresenter(), 'No human beneficiary is linked.']] as const) {
+    const d = await decideFor(counterpartyOnboarding, who);
+    const line = d.report.sections.find(s => s.heading === 'Human links')!.lines[0]!;
+    assert.equal(line.text, sentence);
+    assert.doesNotMatch(formatReport(d.report), /accountable human|answers for it/i);
+  }
+});
+
+test('a predicate matching both flag values cannot establish the existence of a beneficiary', async () => {
+  const policy = { ...counterpartyOnboarding, predicates: [{ field: 'accountability.human_beneficiary', op: 'gte' as const, threshold: 0 }] };
+  for (const who of [freshPresenter(), establishedPresenter()]) {
+    const d = await decideFor(policy, who);
+    assert.match(formatReport(d.report), /does not establish a beneficiary link/);
+  }
 });

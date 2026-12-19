@@ -95,3 +95,11 @@ export {
 export { evaluatePolicy, actionClassOf, isEnforcementMode, approvalVerdictFor, expectedStepUpSpec, type EvaluationContext, type Evaluation, type ApprovalVerdict } from './enforcement.js';
 export { canonicalJson, sha256Tagged } from './canonical.js';
 export { verifyProvianJws, PROVIAN_ISSUER, type JwsVerdict, type JwsRefusal } from './provian-jws.js';
+
+// Additional receiver checks are opt-in at the protected resource.
+export { issueEvidenceChallenge, verifyEvidenceChallenge, witnessConfiguration, type ConfigurationWitness, signEvidence, evidenceDigest, EvidenceStatusBook, type StatusStatement,
+  type Principal, type ReceiverAction, type ReceiverChallenge, type RequestEvidence, type SignedEvidence,
+  type OperatorEvidence, type ActionAuthorization, type Delegation, type ConfigurationEvidence, type Measurements,
+  type EvidenceRule, type EvidenceRequirements, type EvidenceReference, type VerifiedRoles, type ReceiverStatement,
+} from './receiver-evidence.js';
+export { executeWithEvidence, type ProtectedOperation, type ExecutionResult } from './execute-with-evidence.js';
