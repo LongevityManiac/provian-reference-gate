@@ -2,7 +2,8 @@
  * Graduated enforcement, device binding, session content, request-key binding and the sealed
  * mode-change log. Every passing case has a RED twin that changes one input.
  */
-import { test, after } from 'node:test';
+import { observeRead, readLimitPolicy, readTier } from '../examples/read-limit.js';
+import { test, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -297,4 +298,97 @@ test('H-3 RED — approvalVerdictFor rejects an approval for different fields, o
   const wrongAppr = await s.gate.decide(tighterApprovers, await s.token(tighterApprovers, { device: BOUND }, {}, presenter), { approval: { receipt: receipt1, action: action1 } });
   assert.equal(wrongAppr.decision, 'block');
   assert.ok(wrongAppr.reasons.some((r) => r.includes('gate_action_wrong_approvers')), JSON.stringify(wrongAppr.reasons));
+});
+
+
+test('extra reads: valid ordinary access, independent observation, signed thresholds and recovery', async () => {
+  const presenter = makePresenter();
+  for (const days of [3, 30, 60] as const) {
+    const policy = readLimitPolicy(days);
+    const s = await setup({ modes: { [policy.slug]: 'monitor' }, log: true });
+    const proof = (n: number, bound = true) => s.token(policy, bound ? { device: BOUND } : {},
+      { 'continuity.active_days': n, 'standing.invalidation_active': 0 }, presenter);
+    for (const n of [4, 42, days]) {
+      const observed = await observeRead(async () => s.gate.decide(policy, await proof(n)));
+      assert.equal(observed, n >= days ? 'would_raise' : 'would_keep');
+    }
+    const recorded = s.entries().find((e): e is AdmissionEntry => 'token' in e.record);
+    assert.ok(recorded);
+    const checked = await reverifyAdmission(recorded, s.key.publicJwk, policy);
+    assert.equal(checked.presentation?.valid, true);
+    assert.equal(checked.policy_check, 'matches');
+    const tier = (value: string | null) => readTier(true, presenter.address, days, s.gate, value, 2000);
+    assert.equal(await tier(await proof(60)), 'standard', 'monitor cannot grant a benefit');
+    assert.equal(await observeRead(null), 'missing');
+    assert.equal(await observeRead(() => s.gate.decide(policy, 'malformed')), 'invalid');
+    assert.equal(await observeRead(async () => { throw new Error('log unavailable'); }), 'unavailable');
+    assert.equal(await tier(null), 'standard');
+    await s.gate.setMode(policy.slug, 'enforce');
+    assert.equal(await tier(await proof(days - 1)), 'standard');
+    assert.equal(await tier(await proof(days, false)), 'standard');
+    assert.equal(await tier('malformed'), 'standard');
+    assert.equal(await readTier(false, presenter.address, days, s.gate, await proof(days), 2000), 'denied');
+    assert.equal(await readTier(true, makePresenter().address, days, s.gate, await proof(days), 2000), 'standard');
+    const once = await proof(days);
+    assert.equal(await tier(once), 'extra');
+    assert.equal(await tier(once), 'standard');
+    const broken = await setup();
+    const fail = mock.method(broken.gate, 'decide', async () => { throw new Error('offline'); });
+    try {
+      assert.equal(await readTier(true, presenter.address, days, broken.gate, once, 2000), 'standard');
+      fail.mock.mockImplementation(async () => new Promise<never>(() => {}));
+      assert.equal(await readTier(true, presenter.address, days, broken.gate, once, 5), 'standard');
+    } finally { fail.mock.restore(); }
+    assert.equal(await tier(await proof(days)), 'extra');
+  }
+});
+
+test('extra reads: an active invalidation keeps a qualified caller at the ordinary limit', async () => {
+  const policy = readLimitPolicy(30);
+  const s = await setup({ modes: { [policy.slug]: 'monitor' }, log: true });
+  const presenter = makePresenter();
+  const proof = (active: 0 | 1) => s.token(policy, { device: BOUND },
+    { 'continuity.active_days': 42, 'standing.invalidation_active': active }, presenter);
+
+  assert.equal(await observeRead(async () => s.gate.decide(policy, await proof(0))), 'would_raise');
+  assert.equal(await observeRead(async () => s.gate.decide(policy, await proof(1))), 'would_keep');
+  await s.gate.setMode(policy.slug, 'enforce');
+  const invalidated = await s.gate.decide(policy, await proof(1));
+  assert.equal(invalidated.verification?.local, 'valid');
+  assert.equal(invalidated.decision, 'block');
+  assert.deepEqual(invalidated.reasons, ['invalidation check failed']);
+  assert.equal(await readTier(true, presenter.address, 30, s.gate, await proof(1), 2000), 'standard');
+  assert.equal(await readTier(true, presenter.address, 30, s.gate, await proof(0), 2000), 'extra');
+});
+
+test('extra reads: a successful decision arriving after timeout cannot upgrade the request or be reused', { timeout: 5000 }, async () => {
+  const policy = readLimitPolicy(30);
+  const s = await setup({ modes: { [policy.slug]: 'enforce' } });
+  const presenter = makePresenter();
+  const proof = () => s.token(policy, { device: BOUND },
+    { 'continuity.active_days': 42, 'standing.invalidation_active': 0 }, presenter);
+  const token = await proof();
+  // Hold the real verifier until the caller has already received the ordinary tier.
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  const decide = s.gate.decide.bind(s.gate);
+  let late: ReturnType<Gate['decide']> | undefined;
+  const delayed = mock.method(s.gate, 'decide', (...args: Parameters<Gate['decide']>) => {
+    late = pause.then(() => decide(...args));
+    return late;
+  });
+  const request = readTier(true, presenter.address, 30, s.gate, token, 5);
+  try {
+    assert.equal(await request, 'standard');
+  } finally {
+    delayed.mock.restore();
+    release();
+  }
+  assert.ok(late);
+  const completed = await late;
+  assert.equal(completed.decision, 'allow');
+  assert.equal(completed.verification?.replay, 'first');
+  assert.equal(await request, 'standard');
+  assert.equal(await readTier(true, presenter.address, 30, s.gate, token, 2000), 'standard');
+  assert.equal(await readTier(true, presenter.address, 30, s.gate, await proof(), 2000), 'extra');
 });

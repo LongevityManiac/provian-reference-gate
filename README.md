@@ -38,6 +38,13 @@ worked examples under [`src/examples`](src/examples) are complete decisions, not
 The mechanics were proven live on 9 October 2026: three presentations burned on Base against a
 deployed instance of this gate, each blocked with its reasons, each replay refused.
 
+## Would you allow one more read?
+
+[Run the offline read-limit demonstration](docs/read-limit.md) with `npm run demo:reads`
+after installing dependencies. Two fictional callers have valid keys. One receiver
+changes a limit, another keeps it, and a signed allow can still return zero rows.
+The exercise uses local signatures and a simulated catalog. No live gate changes.
+
 ## What a key check says, and what the gate says
 
 The same request — the counterparty-onboarding challenge — from two presenters. Both hold a valid

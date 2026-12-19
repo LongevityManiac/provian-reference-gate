@@ -1,0 +1,15 @@
+Offline simulation | synthetic signed evidence | no live reads or payments
+receiver    min  caller days trial       local    gate  outcome             cap extra rows
+comparison    3      A    4 fresh       standard allow returned              2          1
+comparison    3      B   42 fresh       standard allow returned              2          1
+one          30      A    4 fresh       standard block below-minimum         1          0
+one          30      B   42 fresh       standard allow returned              2          1
+two          60      B   42 transferred standard block wrong-challenge       1          0
+two          60      A    4 fresh       standard block below-minimum         1          0
+two          60      B   42 fresh       standard block below-minimum         1          0
+one          30      B   42 missing     standard none  missing               1          0
+one          30      B   42 denied      denied   none  denied                0          0
+one          30      B   42 wrong-grant standard none  delegation_subject    1          0
+one          30      B   42 revoked     standard allow evidence_revoked      1          0
+one          30      B   42 changed     standard allow evidence_binding      1          0
+one          30      B   42 expired     standard allow evidence_expired      1          0

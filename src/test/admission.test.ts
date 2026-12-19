@@ -1,3 +1,4 @@
+import { observeRead, readTier, readLimitPolicy } from '../examples/read-limit.js';
 import { test, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -371,4 +372,32 @@ test('separate receipt roots, restore after loss and verify with only the origin
   rmSync(restored, { recursive: true });
   assert.throws(() => entries(restored), /ENOENT/);
   assert.equal(entries(b.dir).length, 1);
+});
+
+test('a failed admission log on a copied read leaves the independent ordinary tier intact', async () => {
+  const s = await setup();
+  const policy = readLimitPolicy(30);
+  let release!: () => void;
+  const paused = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void;
+  const logging = new Promise<void>(resolve => { started = resolve; });
+  let failWrites = false;
+  const gate = await Gate.create({
+    domain: DOMAIN, key: s.key, jwks: s.issuer.jwks, relayVerify: false,
+    nowSeconds: () => NOW, fetchFn: noNetwork, modes: { [policy.slug]: 'monitor' },
+    admissionLog: { ...s.log, append: async entry => {
+      if (!failWrites) return s.log.append(entry);
+      started(); await paused; throw new Error('disk full');
+    } },
+  });
+  const token = s.token(await gate.issueChallenge(policy));
+  failWrites = true;
+  const copy = observeRead(() => gate.decide(policy, token));
+  await logging;
+  try {
+    assert.equal(await readTier(true, makePresenter().address, 30, gate, null, 1), 'standard');
+    assert.equal(await readTier(false, makePresenter().address, 30, gate, null, 1), 'denied');
+  } finally { release(); }
+  assert.equal(await copy, 'unavailable');
+  assert.equal(entries(s.dir).length, 1, 'only the startup mode record');
 });

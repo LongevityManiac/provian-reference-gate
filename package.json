@@ -17,9 +17,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/server.js",
     "walkthrough": "node dist/walkthrough.js",
+    "demo:reads": "npm run build --silent && node dist/read-demo.js",
     "contrast": "node dist/contrast.js",
     "reverify-admission": "node dist/reverify-admission.js",
-    "test": "npm run build && node --test dist/test/gate.test.js dist/test/report.test.js dist/test/admission.test.js dist/test/http-signature.test.js dist/test/gate-action.test.js dist/test/outcome.test.js dist/test/standing-feed.test.js dist/test/enforcement.test.js dist/test/sessions.test.js dist/test/signed-fetch.test.js dist/test/state.test.js dist/test/monitor.test.js dist/test/receiver-evidence.test.js"
+    "test": "npm run build && node --test dist/test/gate.test.js dist/test/report.test.js dist/test/admission.test.js dist/test/http-signature.test.js dist/test/gate-action.test.js dist/test/outcome.test.js dist/test/standing-feed.test.js dist/test/enforcement.test.js dist/test/sessions.test.js dist/test/signed-fetch.test.js dist/test/state.test.js dist/test/monitor.test.js dist/test/receiver-evidence.test.js dist/test/read-demo.test.js"
   },
   "dependencies": {
     "@provian/agent-sdk": "1.27.1",
