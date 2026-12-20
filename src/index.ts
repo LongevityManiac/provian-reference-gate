@@ -103,3 +103,7 @@ export { issueEvidenceChallenge, verifyEvidenceChallenge, witnessConfiguration, 
   type EvidenceRule, type EvidenceRequirements, type EvidenceReference, type VerifiedRoles, type ReceiverStatement,
 } from './receiver-evidence.js';
 export { executeWithEvidence, type ProtectedOperation, type ExecutionResult } from './execute-with-evidence.js';
+export { ServiceJournal, observedTurn, newServiceRef } from './service-journal.js';
+export { disclosureMessage, type Disclosure, type RuntimeTurn, presenterCommitment, registrationId, attestService, type ServiceRegistration, type ServiceRequirement,
+  type ServiceCheckpoint, type ServiceAdmission, type ServiceFacts, type HistoryStatement, type Attested,
+  type Assignment, type CustomerResult, type Succession } from './service-proof.js';

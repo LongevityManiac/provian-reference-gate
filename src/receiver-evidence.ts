@@ -96,6 +96,7 @@ export interface EvidenceRule extends EvidenceRequirements {
   status(reference: EvidenceReference, now: number): 'active' | 'revoked' | 'unknown';
 }
 export interface VerifiedRoles {
+  readonly service?: import('./service-proof.js').ServiceAdmission;
   readonly operator?: Principal;
   readonly authorizer?: Principal;
   readonly delegationDepth: number;
@@ -198,6 +199,48 @@ function checkFacts(actual: Measurements, expected: Measurements): void {
   requireFact(Object.keys(actual).length === Object.keys(expected).length, 'configuration_extra_fields');
 }
 
+function checkGrantChain(chain: RequestEvidence['grants'], root: Key, subject: string, action: ReceiverAction,
+  agents: Set<string>, accept: (e: SignedEvidence<Delegation>, kind: 'delegation', fields: string, key: Key) => Delegation): number {
+  let depth = 0;
+  requireFact(Array.isArray(chain) && chain.length > 0, 'delegation_required');
+  let key = root;
+  let parent: Delegation | undefined;
+  let previous: string | null = null;
+  const seen = new Set([keyId(key)]);
+  for (const item of chain as readonly SignedEvidence<Delegation>[]) {
+    const grant = accept(item, 'delegation', 'issuer delegate resource operations onward parent', key);
+    requireFact(grant.issuer === keyId(key) && grant.parent === previous, 'delegation_link');
+    requireFact(grant.resource === action.resource && Array.isArray(grant.operations) && grant.operations.every(id)
+      && grant.operations.includes(action.operation) && typeof grant.onward === 'boolean', 'delegation_scope');
+    if (parent) {
+      const prior = parent;
+      requireFact(prior.onward === true, 'delegation_onward');
+      requireFact(grant.issued >= prior.issued && grant.expires <= prior.expires
+        && grant.operations.every(op => prior.operations.includes(op)), 'delegation_widened');
+    }
+    const next = keyId(grant.delegate);
+    requireFact(!seen.has(next), 'delegation_cycle');
+    seen.add(next);
+    agents.add(next);
+    key = grant.delegate;
+    previous = evidenceDigest(item);
+    parent = grant;
+    depth++;
+  }
+  requireFact(keyId(key) === subject && !agents.has(keyId(root)), 'delegation_subject');
+  return depth;
+}
+
+/** The observer checks the same chain when it witnesses an assignment. No admission is granted. */
+export function checkAssignedGrants(chain: RequestEvidence['grants'], root: Key, subject: string,
+  action: ReceiverAction, domain: string, now: number, status: EvidenceRule['status']): void {
+  checkGrantChain(chain, root, subject, action, new Set([subject]), (e, kind, fields, key) => {
+    const grant = authenticate(e, kind, fields, key, domain, now);
+    requireFact(status({ kind, issuer: keyId(key), digest: evidenceDigest(e) }, now) === 'active', 'delegation_inactive');
+    return grant;
+  });
+}
+
 /** Internal precondition. Only the execution adapter also checks the gate, HTTP signature and nonce. */
 export function checkEvidence(gate: Gate, policy: GatePolicy, req: SignedRequest, action: ReceiverAction,
   rule: EvidenceRule, evidence: RequestEvidence): VerifiedRoles {
@@ -227,33 +270,7 @@ export function checkEvidence(gate: Gate, policy: GatePolicy, req: SignedRequest
   let depth = 0;
   if (rule.delegation) {
     wanted.push('grants');
-    const chain = evidence.grants;
-    requireFact(Array.isArray(chain) && chain.length > 0, 'delegation_required');
-    let key = rule.delegation.root;
-    let parent: Delegation | undefined;
-    let previous: string | null = null;
-    const seen = new Set([keyId(key)]);
-    for (const item of chain as readonly SignedEvidence<Delegation>[]) {
-      const grant = accept(item, 'delegation', 'issuer delegate resource operations onward parent', key);
-      requireFact(grant.issuer === keyId(key) && grant.parent === previous, 'delegation_link');
-      requireFact(grant.resource === action.resource && Array.isArray(grant.operations) && grant.operations.every(id)
-        && grant.operations.includes(action.operation) && typeof grant.onward === 'boolean', 'delegation_scope');
-      if (parent) {
-        const prior = parent;
-        requireFact(prior.onward === true, 'delegation_onward');
-        requireFact(grant.issued >= prior.issued && grant.expires <= prior.expires
-          && grant.operations.every(op => prior.operations.includes(op)), 'delegation_widened');
-      }
-      const next = keyId(grant.delegate);
-      requireFact(!seen.has(next), 'delegation_cycle');
-      seen.add(next);
-      agents.add(next);
-      key = grant.delegate;
-      previous = evidenceDigest(item);
-      parent = grant;
-      depth++;
-    }
-    requireFact(keyId(key) === b.subject && !agents.has(keyId(rule.delegation.root)), 'delegation_subject');
+    depth = checkGrantChain(evidence.grants, rule.delegation.root, b.subject, action, agents, accept);
   }
   if (rule.operator) {
     wanted.push('operator');
