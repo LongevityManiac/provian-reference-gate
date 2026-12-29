@@ -96,7 +96,7 @@ export function discloseHeld(held: HeldRecord, request: CanonicalDisclosureReque
 /** Does a held record answer the request? (Mirrors the relay's selection: digest, then issuer.) */
 export function heldAnswers(held: HeldRecord, request: CanonicalDisclosureRequest): boolean {
   if (request.kind === 'pe') {
-    if (!held.output_digests.some((d) => d.hash.toLowerCase() === request.output_digest)) return false;
+    if (!held.output_digests.some((d) => d.hash.toLowerCase().replace(/^sha256:/, '') === request.output_digest)) return false;
     if (request.issuer !== undefined && held.hardware?.issuer !== request.issuer) return false;
     return true;
   }

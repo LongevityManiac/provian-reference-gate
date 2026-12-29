@@ -38,6 +38,46 @@ worked examples under [`src/examples`](src/examples) are complete decisions, not
 The mechanics were proven live on 9 October 2026: three presentations burned on Base against a
 deployed instance of this gate, each blocked with its reasons, each replay refused.
 
+## Release a file once
+
+Suppose an agent asks for a report. It has permission to read a particular version. Can the receiver tell if someone replaces the report between approval and delivery?
+
+Try it with a small, non-sensitive file. The demo uses the SDK's [file digest example](https://github.com/LongevityManiac/provian/tree/master/examples/build-a-pe) and this gate's actual verification and release checks. The people, device record, issuer, approvals, clock and Base anchor are simulated. No account, credentials, live witness or PVT are involved.
+
+**Set up once** with Git, Node.js 24.24.0 and npm. Cloning and installing need network access. From an existing checkout, start at `npm ci`.
+
+```sh
+git clone --depth 1 https://github.com/LongevityManiac/provian-reference-gate.git
+cd provian-reference-gate
+npm ci --ignore-scripts
+npm run build
+```
+
+**Run offline.** Replace `README.md` with a quoted path to your own file. This reads the file as bytes and writes a local copy. Your original stays untouched.
+
+```sh
+npm run demo:file -- "README.md"
+```
+
+The first line marked `OUTPUT` is the SHA-256 fingerprint. The gate asks for a signed presentation disclosing a proof with that exact file output. Each new request has its own authorization. Watch what happens when one fact changes.
+
+- **No file proof.** A signed request alone is refused.
+- **Substituted after admission.** The proof passes, then the demo changes a byte sequence in memory. The final check refuses the release.
+- **Exact bytes.** The receiver writes `released.bin` once and signs a completion tied to the admission and file digest.
+- **Replay.** Sending that same signed request again is refused.
+
+**Verify the result.** Run the last command printed by the demo. It starts a separate process. Look for `VERIFIED` for the signed decision and completion, and `MATCH` for the file. Change a byte in the copy or supply a different file and the command exits nonzero.
+
+To let someone else check, give them only `receipt.json` from the new `data/file-…` directory. Confirm the printed public key separately through a channel they trust. A key taken from the receipt itself cannot establish who signed it. The verifier can use a separate checkout built as above. Replace the key below and use the path to their own copy, or omit the final argument to check just the receipt.
+
+```sh
+node dist/verify-file.js "receipt.json" "PUBLIC_KEY_FROM_THE_RUN" "my copy.bin"
+```
+
+The receipt includes the digest and the signed test evidence. It contains neither the source path nor the file's contents. Anyone with a candidate file can test it against that digest. Keep the local copy and trial journal private. The receipt shows what this test gate signed. It cannot establish real authorship, live chain inclusion, that someone opened the file, or permission to release it again.
+
+[Run logic](src/file-demo.ts) · [File rule and receipt checks](src/illustrative/file-receipt.ts) · [Verifier](src/verify-file.ts)
+
 ## Would you allow one more read?
 
 [Run the offline read-limit demonstration](docs/read-limit.md) with `npm run demo:reads`
