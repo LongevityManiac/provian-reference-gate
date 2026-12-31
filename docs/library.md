@@ -2,6 +2,11 @@
 
 See [the public catalog](catalog.md) for directory verification, read limits, signed decision links, halt commands, work evidence and event streams. The library exports Catalog, verifyWebBotAuth, PublicReceipts, checkReceipt, haltCommand and eventStream.
 
+For work evidence use `checkWorkReceipt(evidence, rpcUrl, expectedAddress)` or pass
+`work: requireWorkReceipt('approved', rpcUrl)` to Catalog. Use `'required'` to accept
+verified evidence without a client answer. Never take the expected address from the
+evidence itself. The bundled policy reads it from the verified presentation.
+
 `Gate.create({ domain, key, admissionLog?, seenStore?, stateStore?, ... })` embeds the same gate as
 the standalone service. Publish `gate.wellKnownDocument()` on the named domain; hand out
 `await gate.issueChallenge(policy)` and call `await gate.decide(policy, exactToken)` on return.
@@ -266,11 +271,17 @@ over each segment's signed payload). Until the feed has an event, segment 1 is p
 first segment with events replaces it. It applies new events to the registry from its persisted cursor
 (`createFileFeedCursorStore(path)`):
 
+On first use, the subscriber verifies the signed `provian-standing-halts+jwt` snapshot at
+`feed/v1/halts.json`. It takes owner status from the snapshot through `as_of_seq`.
+Use a shared registry and cursor store together when running several instances.
+
 Each effect applies at this gate once its subscriber has read the event (within the poll interval of
 its publication), not at the moment it happened at the source:
 
 | Event | Effect |
 |---|---|
+| `owner_halted` | End all sessions for this handle and refuse it with `presenter_halted` across restarts |
+| `owner_lifted` | Clear an earlier owner halt by sequence number. Only new sessions can open. Local halts remain in effect. |
 | `key_rotated` | windows with that handle end; a fresh presentation with it is refused (`standing_handle_rotated`) |
 | `device_revoked` | windows with that `device_ref` end; a fresh presentation from it is refused (`device_revoked`) |
 | `adverse_event`, `adverse_outcome`, `outcome_withdrawn` | the next request on that handle's windows must present afresh, so the policy runs again on the current record |

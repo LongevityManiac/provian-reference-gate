@@ -25,20 +25,24 @@ import type { Gate } from './gate.js';
 import { AdmissionLogError } from './admission.js';
 import { GateStateError } from './state-store.js';
 import type { GatePolicy } from './types.js';
-import { authorizeRequest, type PaymentConfig } from './challenge-response.js';
+import { authorizeRequest, encodeChallengeHeader, PROVIAN_CHALLENGE_HEADER, type PaymentConfig } from './challenge-response.js';
 import { isRecord } from './canonical.js';
+import { decideWork } from './work-receipt.js';
 import { applyCommand } from './operator.js';
 import { DIRECTORY_PATH, DIRECTORY_TYPE, directoryKey } from './web-bot-auth.js';
 import { receiptPage, type PublicReceipts } from './public-receipt.js';
 import type { Catalog } from './catalog.js';
 import type { Ed25519PublicJwk, SignedRequest } from './http-signature.js';
 
+// The SDK accepts 24 MiB evidence files. Allow room for a presentation alongside one.
+const WORK_BYTES = 24 * 1024 * 1024;
 const MAX_BODY_BYTES = 256 * 1024;
 
 export interface GateServiceOptions {
   readonly gate: Gate;
   readonly catalog?: Catalog;
   readonly receipts?: PublicReceipts;
+  readonly workChecks?: { rpcUrl: string | undefined };
   readonly operator?: Ed25519PublicJwk | null;
   readonly refreshFeed?: () => Promise<void>;
   readonly directory?: { body: string; input: string; signature: string; digest: string; kid: string };
@@ -55,13 +59,13 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
-function readBody(req: IncomingMessage): Promise<Buffer> {
+function readBody(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
     req.on('data', (c: Buffer) => {
       total += c.length;
-      if (total > MAX_BODY_BYTES) { reject(new Error('body too large')); req.destroy(); return; }
+      if (total > max) { reject(new Error('body too large')); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks)));
@@ -85,11 +89,11 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
     try {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       if (o.catalog && (url.pathname === REQUESTER_WELL_KNOWN_PATH || url.pathname === '/catalog' ||
-          url.pathname.startsWith('/receipts/') || url.pathname === '/gates/catalog/challenge' || url.pathname === '/')) {
+          url.pathname.startsWith('/receipts/') || url.pathname.startsWith('/work/') || url.pathname === '/gates/catalog/challenge' || url.pathname === '/')) {
         res.setHeader('access-control-allow-origin', '*');
         if (req.method === 'OPTIONS') {
           res.writeHead(204, { 'access-control-allow-methods': 'GET,POST,OPTIONS',
-            'access-control-allow-headers': 'content-type,signature-agent,signature,signature-input,content-digest,provian-presentation' });
+            'access-control-allow-headers': 'content-type,signature-agent,signature,signature-input,content-digest,provian-presentation,provian-request-key' });
           res.end();
           return;
         }
@@ -108,6 +112,15 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
         return;
       }
       if (o.catalog && o.receipts) {
+        if (req.method === 'POST' && o.workChecks && (url.pathname === '/work/required' || url.pathname === '/work/approved')) {
+          const body = await readBody(req, WORK_BYTES);
+          let evidence: unknown;
+          try { evidence = JSON.parse(body.toString('utf8')); } catch { evidence = null; }
+          const result = await decideWork(url.pathname === '/work/approved' ? 'approved' : 'required',
+            evidence, o.receipts, o.workChecks.rpcUrl);
+          json(res, result.status, result.body);
+          return;
+        }
         const match = /^\/receipts\/([a-f0-9-]{36})(\.json)?$/.exec(url.pathname);
         if (req.method === 'GET' && match) {
           const receipt = await o.receipts.read(match[1]!);
@@ -133,7 +146,13 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
         if (url.pathname === '/catalog' && (req.method === 'GET' || req.method === 'POST')) {
           await o.refreshFeed?.();
           const r = await o.catalog.read({ method: req.method, authority: req.headers.host ?? '', path: url.pathname,
-            query: url.search.slice(1), headers: req.headers, body: await readBody(req) });
+            query: url.search.slice(1), headers: req.headers, body: await readBody(req, o.catalog.requiresWork ? WORK_BYTES + MAX_BODY_BYTES : MAX_BODY_BYTES) });
+          if (r.status === 401 && r.body.reason === 'presentation_required' && r.body.challenge) {
+            const encoded = encodeChallengeHeader(r.body.challenge);
+            res.setHeader(PROVIAN_CHALLENGE_HEADER, encoded);
+            res.setHeader('www-authenticate', 'Provian challenge="' + encoded + '"');
+            res.setHeader('access-control-expose-headers', 'provian-challenge,www-authenticate');
+          }
           json(res, r.status, r.body);
           return;
         }
@@ -143,7 +162,8 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
           gate: gate.domain,
           identity: gate.wellKnownUrl(),
           relay: gate.relayUrl,
-          ...(o.catalog ? { catalog: '/catalog', receipts: '/receipts/{id}.json' } : {}),
+          ...(o.workChecks ? { work: { required: 'POST /work/required', approved: 'POST /work/approved' } } : {}),
+          ...(o.catalog ? { catalog: '/catalog', ...(!policies.catalog ? {} : { upgrade: '/catalog?limit=100' }), receipts: '/receipts/{id}.json' } : {}),
           policies: Object.values(policies).map((p) => ({
             slug: p.slug, name: p.name, action: p.action, description: p.description, predicates: p.predicates,
             ...(p.disclosures && p.disclosures.length > 0 ? { disclosures: p.disclosures } : {}),

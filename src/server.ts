@@ -30,6 +30,7 @@ import { Catalog, catalogPolicy, type WorkRequirement } from './catalog.js';
 import { PublicReceipts } from './public-receipt.js';
 import { eventStream } from './events.js';
 import { parseEd25519PublicJwk } from './http-signature.js';
+import { requireWorkReceipt } from './work-receipt.js';
 import { pathToFileURL } from 'node:url';
 import { createGateService } from './service.js';
 
@@ -43,11 +44,17 @@ export async function main(): Promise<void> {
   if (process.env.GATE_OPERATOR_JWK && !operator) throw new Error('Invalid gate operator key');
   let work: WorkRequirement | undefined;
   if (process.env.GATE_WORK_RECEIPT) {
+    const policy = process.env.GATE_WORK_RECEIPT;
+    if (policy !== 'required' && policy !== 'approved') throw new Error('Set GATE_WORK_RECEIPT=required or approved');
     const verifier = process.env.GATE_WORK_VERIFIER;
-    if (!verifier || !['required', 'approved'].includes(process.env.GATE_WORK_RECEIPT)) throw new Error('Set GATE_WORK_VERIFIER and GATE_WORK_RECEIPT=required or approved');
-    const { verify } = await import(pathToFileURL(path.resolve(verifier)).href);
-    if (typeof verify !== 'function') throw new Error('A work receipt verifier is required');
-    work = { verify, clientApproval: process.env.GATE_WORK_RECEIPT === 'approved' };
+    if (verifier) {
+      const { verify } = await import(pathToFileURL(path.resolve(verifier)).href);
+      if (typeof verify !== 'function') throw new Error('A work receipt verifier is required');
+      work = { verify, clientApproval: policy === 'approved' };
+    } else {
+      if (webOnly) throw new Error('The built-in catalog work check needs the presenter identity');
+      work = requireWorkReceipt(policy, env.rpcUrl);
+    }
   }
   const { key, created } = loadOrCreateKey(env.dataDir);
   const h = env.hardening;
@@ -100,6 +107,7 @@ export async function main(): Promise<void> {
   const receipts = new PublicReceipts(gate, stores.state, emit);
   const catalog = new Catalog({ gate, policy, state: stores.state, nonces: stores.nonces, receipts, webOnly, ...(work ? { work } : {}) });
   const server = createServer(createGateService({ gate, policies, payments, nonceStore: stores.nonces, operator, receipts, catalog,
+    ...(!webOnly ? { workChecks: { rpcUrl: env.rpcUrl } } : {}),
     ...(refreshFeed ? { refreshFeed } : {}),
     ...(process.env.GATE_SIGNED_DIRECTORY ? { directory: JSON.parse(process.env.GATE_SIGNED_DIRECTORY) } : {}),
   }));

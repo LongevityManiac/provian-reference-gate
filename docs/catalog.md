@@ -22,11 +22,36 @@ The first call returns HTTP 401 and a receipt. The second requests the exact sig
 
 A read proves control of a directory key. It says nothing about how many keys an organization has. An agent using multiple keys is not a verified count of people. A day with no output can count as an active day. The gate asks the relay for the exact lifetime financial counter below. It does not independently classify payments or inspect each transfer.
 
+## Ask for the higher limit with signed-fetch
+
+With a published, bound directory, use an ordinary signed GET to `/catalog` first.
+Then sign a GET to `/catalog?limit=100`, covering the query. A key that needs to
+present receives HTTP 401 with a signed `Provian-Challenge` header. This request
+consumes no read. A valid existing grant needs no second presentation.
+
+On a machine with the Provian agent tools (SDK 1.32.0 or later), use your claimed
+name with `publish-directory --host`, or omit the option for a wallet-specific host.
+
+```sh
+agent="$HOME/.provian/bin/provian"
+gate=https://provian-reference-gate-185909722463.us-central1.run.app
+"$agent" publish-directory
+"$agent" signed-fetch "$gate/catalog"
+"$agent" signed-fetch "$gate/catalog?limit=100"
+```
+
+The last command lets you inspect the requester and questions first. Only if you
+intend to present, repeat it with `--yes`. Answering a challenge burns PVT.
+Use `createSignedFetch` with the agent’s request key, quoted `signature-agent`
+header and the SDK’s `present` callback to verify the challenge and retry with
+the bound presentation. The signed retry counts as one read. An unbound directory
+or a halted key receives no challenge on this route.
+
 ## Sign the request
 
 Follow [Cloudflare's Web Bot Auth guide](https://developers.cloudflare.com/bots/reference/bot-verification/web-bot-auth/). Serve the Ed25519 public keys at `https://your-host/.well-known/http-message-signatures-directory`. The response must have the directory media type and an HTTP message signature from the matching key over `"@authority";req`. Use the JWK thumbprint as keyid and the tag `http-message-signatures-directory`. Include a signed Content-Digest for the body. The gate checks a digest when covered. It never follows redirects or accepts a key just because a caller included it.
 
-Send `Signature-Agent: "https://your-host"`, Signature-Input and Signature. A label-matched dictionary value also works. Sign at least @authority and signature-agent, with tag web-bot-auth, keyid, created and expires. For a simple read, @target-uri can supply authority. Use a fresh random nonce each time. Without one, the same signed input can be used only once. A valid signature on an unrelated host cannot be used here.
+Send `Signature-Agent: "https://your-host"`, Signature-Input and Signature. Use the quoted string for Cloudflare. The gate also understands a label-matched dictionary. Sign at least @authority and signature-agent, with tag web-bot-auth, keyid, created and expires. For a simple read, @target-uri can supply authority. Use a fresh random nonce each time. Without one, the same signed input can be used only once. A valid signature on an unrelated host cannot be used here.
 
 Example using the library in this checkout, with an existing key matching your published directory
 
@@ -52,7 +77,11 @@ const first = await read();
 console.log(first.limit, first.receipt_url);
 ```
 
-Use the returned `challenge` or POST /gates/catalog/challenge. Answer it with the same public key in the presentation's request_key. The gate checks the locally verified token, the relay verdict when enabled, the audience, the one-shot challenge and all three answers.
+### Tie the key to standing
+
+After verifying the directory and the request, the gate reads `/.well-known/provian-agent` from that same HTTPS host. Serve a compact `provian-agent-binding+jwt` as `application/jwt`. The gate checks Provian’s signature and issuer, host, issue and expiry times, status and membership of the request thumbprint in `keys`. It caches active statements until expiry and refreshes on rotation or an unlisted key. A missing or invalid statement leaves an ordinary signed caller at ten. It cannot erase a previously known halt or authorize an upgrade. No Provian statement is needed for an independent bot’s ordinary reads.
+
+Use the returned `challenge` or POST /gates/catalog/challenge. Answer it with the same public key in the presentation's request_key. The presentation’s standing_handle must match the signed statement. The gate checks the locally verified token, the relay verdict when enabled, the audience, the one-shot challenge and all three answers.
 
 | Field | Rule |
 | --- | --- |
@@ -96,11 +125,24 @@ npm run --silent control -- resume "$HOME/gate-operator.pem" gate.example.org "$
 
 Use a verified request key thumbprint or standing handle. POST /operator/halt accepts the signed command from `haltCommand` for this hostname only, within 60 seconds. Its increasing version prevents replay. The result reports before and after catalog session state for a signing key. Halts invalidate matching sessions across instances. A lift allows new sessions and never reopens old ones. Gate-local and owner decisions are independent. Neither changes recording, earning or spending.
 
-A fresh subscriber checks signed segments from genesis. The shared cursor persists progress. A stale or broken configured feed suspends catalog reads in enforcement mode. The operator can always identify a signed caller by its key. A presentation links that key to the independently signed standing handle, even when a threshold fails. A bare third-party directory alone provides no Provian ownership evidence.
+A new subscriber first verifies the signed `feed/v1/halts.json` snapshot, then applies `owner_halted` and `owner_lifted` after its `as_of_seq` in feed sequence order. An owner halt has no timeout. The gate returns `presenter_halted` until a later lift. The subscriber also verifies all segment links from genesis for earlier device revocations and rotations. The shared cursor persists progress. A stale or broken configured feed suspends catalog reads in enforcement mode. A third-party directory by itself makes no claim about a Provian owner.
 
 ## Require work evidence
 
-For /catalog set GATE_WORK_RECEIPT to `required` or `approved` and GATE_WORK_VERIFIER to a trusted local ES module file. A missing verifier prevents startup. The module exports `async verify(evidence, { keyid, address })`. It must check the evidence independently, bind the receipt to this worker, and return `{ valid, clientApproved }` with literal booleans. If no presentation established an address, address is null. Reject an unbound subject. Never trust a flag sent by the client. Require independent approval evidence for clientApproved. Send work_receipt in the signed POST body on every protected request, including session requests. Only the decision is published. Other resources can supply the same requirement to the Catalog library. The verifier is operator code and must be installed by the operator.
+Use the public evidence JSON, without any private link fragment or decryption key. The two public checks evaluate a file. They make no assertion about the person submitting it.
+
+```sh
+curl -sS -H 'Content-Type: application/json' --data-binary @receipt.json "$gate/work/required"
+curl -sS -H 'Content-Type: application/json' --data-binary @receipt.json "$gate/work/approved"
+```
+
+Both routes accept up to 24 MiB. The [SDK checker](https://github.com/LongevityManiac/provian/blob/master/docs/WORK_RECEIPTS.md) checks the issuer signature, publication statement, work proofs, client answers, burn and anchors. Only `verified` passes. A consistent offline file or a pending anchor is insufficient. The second route also requires a verified `approved` answer for the exact receipt ID and digest. A question or milestone acceptance does not qualify. The gate evaluates the answers included in the submitted file. Fetch current evidence to include recent replies.
+
+HTTP 200 means the file met the selected rule. HTTP 403 gives the refusal reason. Retry HTTP 503 if verification was unavailable. Follow `receipt_url` to check the signed decision. A verified result discloses the work digest, hidden line count and whether the client approved it. The page omits the evidence, client details, address and private text.
+
+To protect this gate’s own catalog, enable presentation verification and set `GATE_WORK_RECEIPT=required` or `GATE_WORK_RECEIPT=approved`. Send `work_receipt` alongside `token` in the signed JSON POST to /catalog, and include it on every subsequent read. The built-in verifier requires a qualifying presentation or a still-current grant for the signing key. It matches the receipt issuer to the verified presenter address. Set `BASE_RPC_URL` to your own Base mainnet endpoint if desired. The request cannot change the RPC or trusted keys.
+
+For a different verifier, the operator can install a local ES module and set `GATE_WORK_VERIFIER` to its file path. It must export `async verify(evidence, { keyid, address })`, independently verify the subject and evidence, and return `{ valid, clientApproved }` as booleans. The address is null without a verified presentation. Never rely on a client-supplied flag.
 
 ## Stream decisions and halts
 

@@ -185,6 +185,12 @@ export class Catalog {
         }
       }
     }
+    // The SDK retries a 401 with a presentation. Never trigger a burn on the
+    // ordinary read, an unknown caller or a key that already has a valid grant.
+    if (req.query === 'limit=100' && limit === 10) {
+      if (!statement) return deny('standing_binding_required');
+      return { status: 401, reason: 'presentation_required', limit };
+    }
     if (work) {
       const checked = await work.verify(data.work_receipt, { keyid, address });
       if (checked.valid !== true) return deny('work_receipt_invalid');

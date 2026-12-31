@@ -15,9 +15,13 @@ import assert from 'node:assert/strict';
 import http, { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
-  challengeReturnUrl, createMemorySeenStore, createSignedFetch, deliverPresentation, generateRequestKey, signRequest,
+  challengeReturnUrl, createMemorySeenStore, createSignedFetch, deliverPresentation, generateRequestKey, signRequest, signDirectory, signatureAgentHeader,
   type ChallengeEnvelope, type PresentationDelivery, type RequestKey,
 } from '@provian/agent-sdk';
+import { Catalog, catalogPolicy } from '../catalog.js';
+import { DIRECTORY_TYPE, DIRECTORY_PATH } from '../web-bot-auth.js';
+import { PublicReceipts } from '../public-receipt.js';
+import { signCompactJws } from '../provian-jws.js';
 import { Gate, generateGateKey } from '../gate.js';
 import { counterpartyOnboarding, requestBoundSession } from '../examples/index.js';
 import { definePolicy, revisionOf } from '../policy.js';
@@ -119,12 +123,12 @@ function issued(r: Rig, env: ChallengeEnvelope, requestKey: RequestKey, presente
  * the fixture burns and issues, then — when `deliver` — the SDK's own `deliverPresentation` sends the token
  * to the challenge's return address, as respondToChallenge does, before the token is handed back.
  */
-function readmeSignedFetch(r: Rig, o: { deliver: boolean; facts: Record<string, number>; presenter?: Presenter; requestKey?: RequestKey }) {
+function readmeSignedFetch(r: Rig, o: { deliver: boolean; facts: Record<string, number>; presenter?: Presenter; requestKey?: RequestKey; signatureAgent?: string }) {
   const requestKey = o.requestKey ?? generateRequestKey();
   const presenter = o.presenter ?? makePresenter();
   const state = { presentations: 0, delivery: null as PresentationDelivery | null, envelope: null as ChallengeEnvelope | null, token: '' };
   const fetchSigned = createSignedFetch({
-    requestKey,
+    requestKey, ...(o.signatureAgent ? { signatureAgent: o.signatureAgent } : {}),
     present: async (env, { requestKey: key }) => {
       state.presentations++;
       state.envelope = env;
@@ -488,4 +492,57 @@ test('H-5 RED — createGateService handles invalid Host header safely with 400 
   await handler(fakeReq, fakeRes);
   assert.equal(statusCode, 400);
   assert.ok(JSON.parse(body).error);
+});
+
+test('SDK catalog upgrade challenges once, delivers the record and retries the signed query without an extra read', async () => {
+  const r = await rig();
+  const key = generateRequestKey();
+  const agent = 'gate-test.provian.ai';
+  const origin = signatureAgentHeader(agent);
+  const { params, signature } = signDirectory(agent, key, { created: NOW });
+  let bound = false;
+  const directory = async (url: URL) => {
+    if (url.pathname === DIRECTORY_PATH) return new Response(JSON.stringify({ keys: [key.publicJwk] }), {
+      headers: { 'content-type': DIRECTORY_TYPE, 'signature-input': 'sig=' + params, signature: 'sig=:' + signature + ':' } });
+    if (!bound) return new Response(null, { status: 404 });
+    return new Response(signCompactJws({ iss: 'https://provian.ai', host: agent, standing_handle: HANDLE,
+      keys: [key.thumbprint], status: 'active', iat: NOW, exp: NOW + 3600 },
+    r.issuer.privateKey, r.issuer.kid, 'provian-agent-binding+jwt'), { headers: { 'content-type': 'application/jwt' } });
+  };
+  const state = createMemoryGateStateStore();
+  const nonces = createMemorySeenStore();
+  const receipts = new PublicReceipts(r.gate, state, async () => {});
+  const catalog = new Catalog({ gate: r.gate, state, nonces, receipts, directory });
+  const server = createServer(createGateService({ gate: r.gate, policies: { catalog: catalogPolicy }, catalog, receipts, nonceStore: nonces }));
+  servers.push(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const calls: string[] = [];
+  const bridge = bridgeTo((server.address() as AddressInfo).port, calls);
+  const client = readmeSignedFetch({ ...r, bridge }, { deliver: true, requestKey: key, signatureAgent: origin,
+    facts: { ...GOOD, 'money.witnessed_financial': 25, 'continuity.active_days': 30 } });
+  const url = 'https://' + DOMAIN + '/catalog';
+  const upgrade = url + '?limit=100';
+  const read = client.fetchSigned;
+  assert.equal((await read(upgrade)).status, 403);
+  bound = true;
+  const first = await read(url);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('provian-challenge'), null);
+  assert.equal((await first.json() as { limit: number }).limit, 10);
+  const plain = signRequest({ method: 'GET', authority: DOMAIN, path: '/catalog', headers: { 'signature-agent': origin } }, key, { created: NOW });
+  const altered = await bridge(upgrade, { headers: plain });
+  assert.equal(altered.status, 401);
+  assert.equal(altered.headers.get('provian-challenge'), null);
+  assert.equal(client.state.presentations, 0);
+  for (const used of [2, 3]) {
+    const res = await read(upgrade);
+    const reply = await res.json() as { limit: number; used: number; receipt_url: string; reason: string };
+    assert.equal(res.status, 200, reply.reason);
+    assert.equal(reply.limit, 100);
+    assert.equal(reply.used, used);
+    assert.ok(reply.receipt_url.startsWith('https://' + DOMAIN + '/receipts/'));
+    assert.equal(client.state.presentations, 1);
+  }
+  assert.equal(client.state.delivery?.delivered, true);
+  assert.equal(r.counts.claims, 1);
 });

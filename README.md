@@ -7,6 +7,17 @@ An unsigned catalog read is refused. A verified key gets 10 reads per UTC day. A
 Provian record bound to the same key raises the total to 100. Each response includes a public
 link where the browser checks the gate’s signature.
 
+For the higher limit, the gate checks the signed agent statement on the same host, the
+matching presentation and three answers. It asks for at least 30 active days, at least
+25 witnessed financial actions on Base (`money.witnessed_financial`) and zero adverse events.
+An owner halt on the standing feed ends open sessions, including sessions opened with
+a bound directory key alone. Operators can halt a key locally.
+Use a signed GET to `/catalog?limit=100` to [request the upgrade with signed-fetch](docs/catalog.md#ask-for-the-higher-limit-with-signed-fetch).
+
+[Check a work receipt](docs/catalog.md#require-work-evidence) with `POST /work/required`
+or require a signed client approval with `POST /work/approved`. A protected catalog can
+also require the verified work to belong to the presenter.
+
 Run **`./setup.sh`** from a clone to start in watch mode. It records what would have happened
 and lets requests through. Web Bot Auth alone runs without Provian services. The
 [operator guide](docs/catalog.md) covers the standing feed, local halts, work evidence,

@@ -112,3 +112,5 @@ export { verifyWebBotAuth, directoryKey, DIRECTORY_PATH, DIRECTORY_TYPE } from '
 export { PublicReceipts, checkReceipt, type PublicDecision } from './public-receipt.js';
 export { eventStream, type GateEvent } from './events.js';
 export { haltCommand, applyCommand } from './operator.js';
+export { checkWorkReceipt, requireWorkReceipt, decideWork, type WorkPolicy, type WorkResult } from './work-receipt.js';
+export { AgentBindings, AGENT_BINDING_PATH, type AgentBinding } from './agent-binding.js';

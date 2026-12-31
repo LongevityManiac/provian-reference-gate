@@ -33,6 +33,7 @@
  * A fresh subscriber verifies feed/v1/halts.json (provian-standing-halts+jwt) first,
  * then checks the chain from genesis, skipping owner events covered by that snapshot.
  */
+import { publicHttps } from './public-https.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import type { PresentationJwk } from '@provian/agent-sdk';
@@ -169,7 +170,7 @@ export type FeedPollResult =
 class FeedIntegrityError extends Error {}
 
 export interface StandingFeedOptions {
-  /** The CDN base URL the feed is served under (https; http only for localhost). */
+  /** The public HTTPS base URL of the feed. */
   readonly baseUrl: string;
   /** Provian's published keys (the same JWKS presentations verify against). */
   readonly jwks: () => readonly PresentationJwk[];
@@ -187,7 +188,6 @@ export interface StandingFeedOptions {
 
 export class StandingFeedSubscriber {
   private readonly base: string;
-  private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
   private readonly maxSegments: number;
   private lastHeadAt: number | null = null;
@@ -196,11 +196,10 @@ export class StandingFeedSubscriber {
 
   constructor(private readonly o: StandingFeedOptions) {
     const u = new URL(o.baseUrl);
-    const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
-    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) throw new Error('standing feed baseUrl must be https');
+    if (u.protocol !== 'https:' || u.username || u.password || u.hash || u.search)
+      throw new Error('standing feed baseUrl must be https without credentials, query or fragment');
     if (!Number.isInteger(o.maxStalenessSeconds) || o.maxStalenessSeconds <= 0) throw new Error('maxStalenessSeconds must be a positive integer');
     this.base = o.baseUrl.replace(/\/+$/, '');
-    this.fetchFn = o.fetchFn ?? fetch;
     this.now = o.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
     this.maxSegments = o.maxSegmentsPerPoll ?? 256;
     // Until a head verifies, windows are suspended.
@@ -210,7 +209,11 @@ export class StandingFeedSubscriber {
   private async fetchJws(rel: string, typ = STANDING_FEED_TYP): Promise<Record<string, unknown>> {
     let res: Response;
     try {
-      res = await this.fetchFn(`${this.base}/${rel}`, { headers: { accept: 'application/jose, application/json, text/plain' }, signal: AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS), redirect: 'error' });
+      const url = new URL(this.base + '/' + rel);
+      const headers = { accept: 'application/jwt, application/jose, application/json, text/plain' };
+      res = this.o.fetchFn
+        ? await this.o.fetchFn(url.href, { headers, signal: AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS), redirect: 'error' })
+        : await publicHttps(url, { headers, maxBytes: MAX_FEED_FILE_BYTES, timeoutMs: FEED_FETCH_TIMEOUT_MS });
     } catch { throw new Error(`feed_unreachable:${rel}`); }
     if (!res.ok) throw new Error(`feed_unreachable:${rel}:${res.status}`);
     const text = (await res.text()).trim();

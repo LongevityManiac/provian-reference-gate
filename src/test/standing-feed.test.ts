@@ -220,11 +220,15 @@ test('staleness: an old head suspends windows; an unreachable CDN suspends them 
   assert.equal((await s.registry.find(w, 'p', now)).ok, true);
 });
 
-test('the base URL must be https (http only on localhost)', () => {
+test('the snapshot and feed use public HTTPS only', async () => {
   const registry = new SessionRegistry();
   const o = { jwks: () => [], registry, cursorStore: createMemoryFeedCursorStore(), maxStalenessSeconds: 60 };
   assert.throws(() => new StandingFeedSubscriber({ ...o, baseUrl: 'http://cdn.example.net' }), /https/);
-  assert.doesNotThrow(() => new StandingFeedSubscriber({ ...o, baseUrl: 'http://127.0.0.1:9999' }));
+  assert.throws(() => new StandingFeedSubscriber({ ...o, baseUrl: 'http://127.0.0.1:9999' }), /https/);
+  assert.throws(() => new StandingFeedSubscriber({ ...o, baseUrl: 'https://user@feed.example.org' }), /credentials/);
+  const subscriber = new StandingFeedSubscriber({ ...o, baseUrl: 'https://127.0.0.1' });
+  assert.equal((await subscriber.poll()).status, 'stale');
+  assert.equal(registry.windowsBlockedBy(NOW), 'session_feed_stale');
 });
 
 test('H-4, M-3, M-4: broken stays latched across fetch errors; CDN propagation skew never trips feed_rollback; JWKS rotates cleanly', async () => {

@@ -4,9 +4,9 @@ import { isIP } from 'node:net';
 
 // Only public, pinned destinations. No redirects, proxy, shared sockets or ambient credentials.
 export async function publicHttps(url: URL, options: {
-  headers?: Record<string, string>; body?: string;
+  headers?: Record<string, string>; body?: string; maxBytes?: number; timeoutMs?: number;
 } = {}): Promise<Response> {
-  const signal = AbortSignal.timeout(6000);
+  const signal = AbortSignal.timeout(options.timeoutMs ?? 6000);
   const check = await validateEgressTarget(url.href);
   const ip = check.resolvedIps?.find(x => isIP(x) === 4) ?? check.resolvedIps?.[0];
   if (!check.ok || !ip || !isIP(ip) || url.hash) throw new Error('destination refused');
@@ -21,7 +21,7 @@ export async function publicHttps(url: URL, options: {
       res.on('error', reject);
       res.on('data', (chunk: Buffer) => {
         bytes += chunk.length;
-        if (bytes > 65536) { res.destroy(new Error('response too large')); return; }
+        if (bytes > (options.maxBytes ?? 65536)) { res.destroy(new Error('response too large')); return; }
         chunks.push(chunk);
       });
       res.on('end', () => {

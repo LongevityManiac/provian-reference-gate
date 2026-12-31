@@ -98,7 +98,7 @@ export async function verifyWebBotAuth(req: SignedRequest, nonces: PresentationS
   const target = covered.includes('@target-uri');
   if (!base || !covered.includes('signature-agent') || !(target || covered.includes('@authority')) ||
       (header('provian-presentation') && !covered.includes('provian-presentation')) ||
-      ((req.method !== 'GET' || req.body?.length || header('provian-presentation')) &&
+      ((req.method !== 'GET' || req.query === 'limit=100' || req.body?.length || header('provian-presentation')) &&
         (!covered.includes('@method') || !(target || (covered.includes('@path') && (!req.query || covered.includes('@query')))))) ||
       ((req.body?.length || covered.includes('content-digest')) && (!covered.includes('content-digest') || digestMatches(req)))) {
     return { ok: false, reason: 'signature_coverage_invalid' };
