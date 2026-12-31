@@ -84,6 +84,16 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
   return async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+      if (o.catalog && (url.pathname === REQUESTER_WELL_KNOWN_PATH || url.pathname === '/catalog' ||
+          url.pathname.startsWith('/receipts/') || url.pathname === '/gates/catalog/challenge' || url.pathname === '/')) {
+        res.setHeader('access-control-allow-origin', '*');
+        if (req.method === 'OPTIONS') {
+          res.writeHead(204, { 'access-control-allow-methods': 'GET,POST,OPTIONS',
+            'access-control-allow-headers': 'content-type,signature-agent,signature,signature-input,content-digest,provian-presentation' });
+          res.end();
+          return;
+        }
+      }
       if (req.method === 'GET' && url.pathname === DIRECTORY_PATH && o.directory) {
         const d = o.directory;
         const headers = { 'content-type': DIRECTORY_TYPE, 'signature-input': d.input, signature: d.signature, 'content-digest': d.digest, 'cache-control': 'no-store' };
@@ -98,7 +108,6 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
         return;
       }
       if (o.catalog && o.receipts) {
-        if (url.pathname !== '/operator/halt') res.setHeader('access-control-allow-origin', '*');
         const match = /^\/receipts\/([a-f0-9-]{36})(\.json)?$/.exec(url.pathname);
         if (req.method === 'GET' && match) {
           const receipt = await o.receipts.read(match[1]!);

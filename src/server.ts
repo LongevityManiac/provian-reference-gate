@@ -70,7 +70,8 @@ export async function main(): Promise<void> {
   });
   const policies: Record<string, GatePolicy> = webOnly ? {} : Object.fromEntries(
     Object.entries(allExamplePolicies(env.examples)).map(([slug, p]) => [slug, hardenPolicy(p, h)]));
-  if (!webOnly) policies.catalog = catalogPolicy;
+  const policy = hardenPolicy(catalogPolicy, h);
+  if (!webOnly) policies.catalog = policy;
   if (h.payments.catalog || gate.modeOf(catalogPolicy) === 'step_up') throw new Error('The catalog supports monitor and enforce only');
   for (const slug of Object.keys(h.payments)) if (!policies[slug]) throw new Error(`GATE_PAYMENT_REQUIREMENTS_JSON names unknown policy ${slug}`);
   const verifyPayment = h.facilitatorUrl ? x402FacilitatorVerifier(h.facilitatorUrl) : undefined;
@@ -97,7 +98,7 @@ export async function main(): Promise<void> {
   }
 
   const receipts = new PublicReceipts(gate, stores.state, emit);
-  const catalog = new Catalog({ gate, state: stores.state, nonces: stores.nonces, receipts, webOnly, ...(work ? { work } : {}) });
+  const catalog = new Catalog({ gate, policy, state: stores.state, nonces: stores.nonces, receipts, webOnly, ...(work ? { work } : {}) });
   const server = createServer(createGateService({ gate, policies, payments, nonceStore: stores.nonces, operator, receipts, catalog,
     ...(refreshFeed ? { refreshFeed } : {}),
     ...(process.env.GATE_SIGNED_DIRECTORY ? { directory: JSON.parse(process.env.GATE_SIGNED_DIRECTORY) } : {}),

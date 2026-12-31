@@ -1,5 +1,19 @@
 # provian-reference-gate
 
+[Try the public catalog](https://provian-reference-gate-185909722463.us-central1.run.app/catalog) · [Sign a request, check a receipt and operate a gate](docs/catalog.md)
+
+The MIT-licensed gate verifies Web Bot Auth requests against the caller’s signed HTTPS key directory.
+An unsigned catalog read is refused. A verified key gets 10 reads per UTC day. A qualifying
+Provian record bound to the same key raises the total to 100. Each response includes a public
+link where the browser checks the gate’s signature.
+
+Run **`./setup.sh`** from a clone to start in watch mode. It records what would have happened
+and lets requests through. Web Bot Auth alone runs without Provian services. The
+[operator guide](docs/catalog.md) covers the standing feed, local halts, work evidence,
+client approval and streaming to Splunk, Datadog and Microsoft Sentinel.
+
+## Presentation policies
+
 The reference gate for [Provian](https://provian.ai) presentations. A gate is any system that has
 to decide what to do with an instruction from an agent, or a person, it has never met: a payment
 rail about to settle, a code forge about to merge, a controller about to run a privileged job. The

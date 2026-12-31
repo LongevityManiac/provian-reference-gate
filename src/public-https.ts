@@ -25,11 +25,13 @@ export async function publicHttps(url: URL, options: {
         chunks.push(chunk);
       });
       res.on('end', () => {
-        const headers = new Headers();
-        for (const [key, value] of Object.entries(res.headers)) {
-          if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
-        }
-        resolve(new Response(bytes ? Buffer.concat(chunks) : null, { status: res.statusCode ?? 502, headers }));
+        try {
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
+          }
+          resolve(new Response(bytes ? Buffer.concat(chunks) : null, { status: res.statusCode ?? 502, headers }));
+        } catch (err) { reject(err); }
       });
     });
     req.on('error', reject);

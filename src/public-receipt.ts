@@ -24,6 +24,7 @@ const header = (kid: string) => encode({ alg: 'EdDSA', typ: 'gate-decision+jwt',
 export function checkReceipt(jws: string, publicKey: GateKey['publicJwk'], gate: string, id: string) {
   const [h, b, sig, ...extra] = jws.split('.');
   if (h !== header(publicKey.kid) || !b || !sig || extra.length ||
+      Buffer.from(sig, 'base64url').toString('base64url') !== sig ||
       !verify(null, Buffer.from(h + '.' + b), createPublicKey({ key: publicKey, format: 'jwk' }), Buffer.from(sig, 'base64url'))) return null;
   const claims: unknown = JSON.parse(Buffer.from(b, 'base64url').toString());
   return isRecord(claims) && claims.gate === gate && claims.id === id ? claims : null;

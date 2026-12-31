@@ -1,5 +1,7 @@
 # Reference gate library
 
+See [the public catalog](catalog.md) for directory verification, read limits, signed decision links, halt commands, work evidence and event streams. The library exports Catalog, verifyWebBotAuth, PublicReceipts, checkReceipt, haltCommand and eventStream.
+
 `Gate.create({ domain, key, admissionLog?, seenStore?, stateStore?, ... })` embeds the same gate as
 the standalone service. Publish `gate.wellKnownDocument()` on the named domain; hand out
 `await gate.issueChallenge(policy)` and call `await gate.decide(policy, exactToken)` on return.

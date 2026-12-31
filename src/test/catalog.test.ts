@@ -168,3 +168,22 @@ test('both event types use the three vendor envelopes', async () => {
   assert.equal(sent.length, 6);
   for (const pattern of [/Splunk token/, /DD-API-KEY/, /Bearer token/]) assert.equal(sent.filter(s => pattern.test(s)).length, 2);
 });
+
+test('a corrected work receipt can redeem the original presentation once', async () => {
+  const { catalog, token } = await fixture(false, { clientApproval: true,
+    verify: async e => ({ valid: true, clientApproved: e === 'approved' }) });
+  const proof = await token();
+  assert.equal((await catalog.read(signed({ token: proof, work_receipt: 'pending' }))).status, 403);
+  assert.equal((await catalog.read(signed({ token: proof, work_receipt: 'approved' }))).body.limit, 100);
+  assert.equal((await catalog.read(signed({ token: proof, work_receipt: 'approved' }))).status, 403);
+});
+
+test('a failed threshold cannot detach an authenticated key from a standing halt', async () => {
+  const { catalog, sessions, token } = await fixture();
+  assert.equal((await catalog.read(signed())).body.session, 'open');
+  const proof = await token({ 'continuity.active_days': 2 });
+  assert.equal((await catalog.read(signed({ token: proof }))).status, 403);
+  await sessions.apply({ kind: 'agent_halted', handle, seq: 1 }, NOW);
+  assert.equal((await catalog.session(bot.thumbprint)).ok, false);
+  assert.equal((await catalog.read(signed())).body.reason, 'owner_halted');
+});

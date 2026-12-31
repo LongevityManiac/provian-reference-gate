@@ -3,6 +3,7 @@ import { isRecord } from './canonical.js';
 import { definePolicy } from './policy.js';
 import { requestHeader, type SignedRequest } from './http-signature.js';
 import { verifyWebBotAuth, type BotAuth } from './web-bot-auth.js';
+import type { GatePolicy, Decision } from './types.js';
 import type { Gate } from './gate.js';
 import type { GateStateStore } from './state-store.js';
 import type { PublicDecision, PublicReceipts } from './public-receipt.js';
@@ -16,7 +17,10 @@ export const catalogPolicy = definePolicy({
     { field: 'money.witnessed_financial', op: 'gte', threshold: 25 },
     { field: 'standing.adverse_events', op: 'in', set: [0] },
   ],
-  standing: view => view.standing['standing.adverse_events'] === 0 ? [] : ['adverse standing'],
+  standing: view => [
+    ...(view.standing['standing.adverse_events'] === 0 ? [] : ['adverse standing']),
+    ...(view.extensions?.requestKeyThumbprint && view.extensions.standingHandle ? [] : ['request binding missing']),
+  ],
 });
 
 export interface WorkRequirement {
@@ -27,6 +31,7 @@ export interface WorkRequirement {
 }
 export interface CatalogOptions {
   gate: Gate;
+  policy?: GatePolicy;
   state: GateStateStore;
   nonces: PresentationSeenStore;
   receipts: PublicReceipts;
@@ -39,7 +44,8 @@ const items = [{ id: '01', name: 'Granite' }, { id: '02', name: 'Quartz' }, { id
 type Verified = Extract<BotAuth, { ok: true }>;
 
 export class Catalog {
-  constructor(private o: CatalogOptions) {}
+  private readonly policy: GatePolicy;
+  constructor(private o: CatalogOptions) { this.policy = o.policy ?? catalogPolicy; }
 
   /** A slot can be claimed by exactly one process. The high water mark just saves reads. */
   private async count(id: string, now: number, limit: number) {
@@ -58,12 +64,12 @@ export class Catalog {
 
   async session(keyid: string) {
     const { gate } = this.o;
-    return gate.sessions.find(keyid, 'catalog', gate.nowSeconds(), gate.policyFingerprint(catalogPolicy));
+    return gate.sessions.find(keyid, 'catalog', gate.nowSeconds(), gate.policyFingerprint(this.policy));
   }
 
   async read(req: SignedRequest) {
     const { gate, nonces, receipts, webOnly } = this.o;
-    const mode = gate.modeOf(catalogPolicy);
+    const mode = gate.modeOf(this.policy);
     const monitor = mode === 'monitor';
     let auth: BotAuth = { ok: false, reason: 'wrong_authority' };
     if (req.authority.toLowerCase().replace(/:443$/, '') === gate.domain)
@@ -78,10 +84,10 @@ export class Catalog {
       decision: monitor || status === 200 ? 'allow' : 'block',
       would_have: status === 200 ? 'allow' : 'block',
       keyid: auth.ok ? auth.keyid : null, ...(auth.ok ? { request_hash: auth.request_hash } : {}),
-      ...(result.limit === 100 ? { checks: catalogPolicy.predicates } : {}),
+      ...(result.limit === 100 ? { checks: this.policy.predicates } : {}),
     };
     const links = await receipts.issue(decision);
-    const challenge = !webOnly && result.limit === 10 ? await gate.issueChallenge(catalogPolicy) : null;
+    const challenge = !webOnly && result.limit === 10 ? await gate.issueChallenge(this.policy) : null;
     return { status: monitor ? 200 : status, body: { ...decision, ...links, ...(challenge ? { challenge } : {}),
       ...(decision.decision === 'allow' ? { items } : {}) } };
   }
@@ -90,7 +96,7 @@ export class Catalog {
     const { gate, state, work } = this.o;
     const { keyid, key } = bot;
     const now = gate.nowSeconds();
-    const policy = catalogPolicy;
+    const policy = this.policy;
     const fingerprint = gate.policyFingerprint(policy);
     const mode = gate.modeOf(policy);
     const sessions = gate.sessions;
@@ -122,10 +128,21 @@ export class Catalog {
     let id = 'web:' + keyid;
     let address: string | null = null;
     let device: string | null = null;
+    let decision: Decision | undefined;
+    if (work && !data.work_receipt) return deny('work_receipt_required');
     if (token !== undefined) {
       if (!token || this.o.webOnly) return deny('invalid_presentation');
       const recorded = await gate.recordedDecision(policy, token);
-      const decision = recorded ?? await gate.decide(policy, token, { requestKeyThumbprint: keyid });
+      decision = recorded ?? await gate.decide(policy, token, { requestKeyThumbprint: keyid });
+      // The authenticated binding survives a failed threshold check. A bot cannot shed
+      // a standing halt by omitting its presentation on the next signed read.
+      if (decision.binding?.request_key_thumbprint === keyid && decision.binding.standing_handle &&
+          decision.verification?.local === 'valid' && decision.verification.replay === 'first') {
+        handle = decision.binding.standing_handle;
+        if (prior && prior !== handle) return deny('request_key_already_bound');
+        await state.putSessionRecord(binding, { version: 1, value: handle, forget_after: Number.MAX_SAFE_INTEGER });
+        if ((await state.getSessionRecord(binding, now))?.value !== handle) return deny('request_key_already_bound');
+      }
       if (decision.decision !== 'allow' || decision.would_have !== 'allow' || decision.scope !== 'full' ||
           !decision.presentation || decision.binding?.request_key_thumbprint !== keyid ||
           !decision.binding.standing_handle || decision.verification?.local !== 'valid' ||
@@ -135,14 +152,13 @@ export class Catalog {
       device = decision.binding.device?.bound ? decision.binding.device.device_ref : null;
       const at = Math.floor(Date.parse(decision.at) / 1000);
       if (!Number.isFinite(at) || (await sessions.refusalsFor(handle, device, now, keyid, at)).length ||
-          await sessions.rerunRequiredFor(handle, at, now) || !await gate.claimResourceReuse(policy, token, decision))
+          await sessions.rerunRequiredFor(handle, at, now))
         return deny('presentation_no_longer_valid');
       id = decision.presentation.id;
-      await state.putSessionRecord(binding, { version: now, value: handle, forget_after: Number.MAX_SAFE_INTEGER });
       limit = 100;
     } else {
       const previous = await state.getSessionRecord(grant, now);
-      if (previous && isRecord(previous.value) && previous.value.handle === handle &&
+      if (!sessions.windowsBlockedBy(now) && previous && isRecord(previous.value) && previous.value.handle === handle &&
           typeof previous.value.id === 'string' && typeof previous.value.address === 'string') {
         device = typeof previous.value.device === 'string' ? previous.value.device : null;
         if (!(await sessions.refusalsFor(handle, device, now, keyid, previous.version)).length &&
@@ -154,12 +170,12 @@ export class Catalog {
       }
     }
     if (work) {
-      if (!data.work_receipt) return deny('work_receipt_required');
       const checked = await work.verify(data.work_receipt, { keyid, address });
       if (checked.valid !== true) return deny('work_receipt_invalid');
       if (work.clientApproval && checked.clientApproved !== true) return deny('client_approval_required');
     }
-    if (limit === 100 && token) await state.putSessionRecord(grant, {
+    if (decision && token && !await gate.claimResourceReuse(policy, token, decision)) return deny('presentation_no_longer_valid');
+    if (limit === 100 && token && !sessions.windowsBlockedBy(now)) await state.putSessionRecord(grant, {
       version: now, forget_after: (day + 1) * 86400, value: { handle, device, id, address },
     });
     const used = await this.count(mode + ':' + keyid, now, limit);

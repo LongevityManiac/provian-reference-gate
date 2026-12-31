@@ -101,7 +101,9 @@ export class SessionRegistry {
     const window: SessionWindow = { ...w, opened_at: decidedAt, expires_at: decidedAt + this.ttlSeconds };
     if (window.expires_at <= now || await this.invalidated(window, now)) return null;
     const key = SessionRegistry.key(w.thumbprint, w.policy, policyFingerprint);
-    await this.store.putSessionRecord(key, { version: decidedAt, forget_after: window.expires_at + EXPIRED_WINDOW_RETENTION_SECONDS, value: window });
+    // An upgrade can replace a Web Bot Auth window within the same second.
+    const version = w.policy === 'catalog' ? decidedAt * 2 + (w.handle.startsWith('web:') ? 0 : 1) : decidedAt;
+    await this.store.putSessionRecord(key, { version, forget_after: window.expires_at + EXPIRED_WINDOW_RETENTION_SECONDS, value: window });
     const stored = await this.readWindow(w.thumbprint, w.policy, now, policyFingerprint);
     return stored?.presentation_id === w.presentation_id ? stored : null;
   }
@@ -112,13 +114,13 @@ export class SessionRegistry {
     const w = record.value;
     if (!isRecord(w) || w.thumbprint !== thumbprint || w.policy !== policy || typeof w.presentation_id !== 'string' ||
         typeof w.handle !== 'string' || (w.device_ref !== null && typeof w.device_ref !== 'string') ||
-        w.opened_at !== record.version || w.expires_at !== record.forget_after - EXPIRED_WINDOW_RETENTION_SECONDS) {
+        typeof w.opened_at !== 'number' || (policy === 'catalog' ? Math.floor(record.version / 2) : record.version) !== w.opened_at || w.expires_at !== record.forget_after - EXPIRED_WINDOW_RETENTION_SECONDS) {
       throw new GateStateError('a stored session window is malformed');
     }
     const jwk = parseEd25519PublicJwk(w.jwk);
     if (!jwk) throw new GateStateError('a stored request key is malformed');
     return { thumbprint, policy, jwk, presentation_id: w.presentation_id, handle: w.handle, device_ref: w.device_ref,
-      opened_at: record.version, expires_at: record.forget_after - EXPIRED_WINDOW_RETENTION_SECONDS };
+      opened_at: w.opened_at, expires_at: record.forget_after - EXPIRED_WINDOW_RETENTION_SECONDS };
   }
 
   async keyFor(thumbprint: string, policy: string, now: number, policyFingerprint = ''): Promise<Ed25519PublicJwk | null> {
@@ -134,10 +136,12 @@ export class SessionRegistry {
   }
 
   private async invalidated(w: SessionWindow, now: number): Promise<WindowRefusal | null> {
-    const [ended, rerun] = await Promise.all([
+    const [ended, rerun, binding] = await Promise.all([
       this.refusalsFor(w.handle, w.device_ref, now, w.thumbprint, w.opened_at),
       this.store.getSessionRecord(JSON.stringify(['rerun', w.handle]), now),
+      w.policy === 'catalog' ? this.store.getSessionRecord('catalog-binding:' + w.thumbprint, now) : null,
     ]);
+    if (binding && binding.value !== w.handle) return 'session_none';
     if (ended.length > 0) return 'session_none';
     if (rerun === null) return null;
     if (typeof rerun.value !== 'number' || !Number.isSafeInteger(rerun.value)) throw new GateStateError('a session invalidation is malformed');
