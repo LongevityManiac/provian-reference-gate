@@ -1,4 +1,5 @@
 import type { PresentationSeenStore } from '@provian/agent-sdk';
+import { AgentBindings } from './agent-binding.js';
 import { isRecord } from './canonical.js';
 import { definePolicy } from './policy.js';
 import { requestHeader, type SignedRequest } from './http-signature.js';
@@ -44,8 +45,14 @@ const items = [{ id: '01', name: 'Granite' }, { id: '02', name: 'Quartz' }, { id
 type Verified = Extract<BotAuth, { ok: true }>;
 
 export class Catalog {
+  private readonly bindings: AgentBindings;
   private readonly policy: GatePolicy;
-  constructor(private o: CatalogOptions) { this.policy = o.policy ?? catalogPolicy; }
+  constructor(private o: CatalogOptions) {
+    this.policy = o.policy ?? catalogPolicy;
+    this.bindings = new AgentBindings(o.gate, o.directory);
+  }
+
+  get requiresWork(): boolean { return !!this.o.work; }
 
   /** A slot can be claimed by exactly one process. The high water mark just saves reads. */
   private async count(id: string, now: number, limit: number) {
@@ -103,14 +110,30 @@ export class Catalog {
     const day = Math.floor(now / 86400);
     const binding = 'catalog-binding:' + keyid;
     const grant = JSON.stringify(['catalog-grant', fingerprint, day, keyid]);
-    const prior = (await state.getSessionRecord(binding, now))?.value;
-    let handle = typeof prior === 'string' ? prior : 'web:' + keyid;
+    const statement = this.o.webOnly ? null : await this.bindings.lookup(bot.origin, keyid);
+    const prior = await state.getSessionRecord(binding, now);
     const deny = (reason: string) => ({ status: 403, reason });
+    if (prior && typeof prior.value !== 'string') return deny('standing_binding_invalid');
+    // Remember negative standing even if a later request omits its binding. A grant
+    // always needs the current statement from the host named in Signature-Agent.
+    const handle = statement?.handle ?? (typeof prior?.value === 'string' ? prior.value : 'web:' + keyid);
+    if (statement && prior?.value !== handle) {
+      if (prior && (typeof prior.value !== 'string' || !await sessions.rotated(prior.value, now)))
+        return deny('request_key_already_bound');
+      await state.putSessionRecord(binding, { version: statement.issued, value: handle, forget_after: Number.MAX_SAFE_INTEGER });
+      if ((await state.getSessionRecord(binding, now))?.value !== handle) return deny('request_key_already_bound');
+    }
+    const refusal = async (reason: string) => ({
+      ...deny(reason), session: await sessions.catalogSessionState(keyid, gate.nowSeconds(), fingerprint),
+    });
+    if (statement?.status === 'halted') {
+      await sessions.observeHaltedBinding(handle, statement.issued, statement.expires, now);
+      return refusal('presenter_halted');
+    }
     const halted = async () => {
       const reasons = await sessions.refusalsFor(handle, null, gate.nowSeconds(), keyid);
       if (!reasons.length) return null;
-      const window = await this.session(keyid);
-      return { ...deny(reasons[0]!), session: window.ok ? 'open' : 'ended' };
+      return refusal(reasons[0]!);
     };
     const refused = await halted();
     if (refused) return refused;
@@ -132,22 +155,15 @@ export class Catalog {
     if (work && !data.work_receipt) return deny('work_receipt_required');
     if (token !== undefined) {
       if (!token || this.o.webOnly) return deny('invalid_presentation');
+      if (!statement) return deny('standing_binding_required');
       const recorded = await gate.recordedDecision(policy, token);
       decision = recorded ?? await gate.decide(policy, token, { requestKeyThumbprint: keyid });
-      // The authenticated binding survives a failed threshold check. A bot cannot shed
-      // a standing halt by omitting its presentation on the next signed read.
-      if (decision.binding?.request_key_thumbprint === keyid && decision.binding.standing_handle &&
-          decision.verification?.local === 'valid' && decision.verification.replay === 'first') {
-        handle = decision.binding.standing_handle;
-        if (prior && prior !== handle) return deny('request_key_already_bound');
-        await state.putSessionRecord(binding, { version: 1, value: handle, forget_after: Number.MAX_SAFE_INTEGER });
-        if ((await state.getSessionRecord(binding, now))?.value !== handle) return deny('request_key_already_bound');
-      }
+      if (decision.reasons.some(r => r === 'presenter_halted' || r === 'relay verify: presenter_halted'))
+        return deny('presenter_halted');
       if (decision.decision !== 'allow' || decision.would_have !== 'allow' || decision.scope !== 'full' ||
           !decision.presentation || decision.binding?.request_key_thumbprint !== keyid ||
-          !decision.binding.standing_handle || decision.verification?.local !== 'valid' ||
+          decision.binding.standing_handle !== handle || decision.verification?.local !== 'valid' ||
           decision.verification.replay !== 'first') return deny('presentation_refused');
-      handle = decision.binding.standing_handle;
       address = decision.presentation.presenter.address;
       device = decision.binding.device?.bound ? decision.binding.device.device_ref : null;
       const at = Math.floor(Date.parse(decision.at) / 1000);
@@ -156,7 +172,7 @@ export class Catalog {
         return deny('presentation_no_longer_valid');
       id = decision.presentation.id;
       limit = 100;
-    } else {
+    } else if (statement) {
       const previous = await state.getSessionRecord(grant, now);
       if (!sessions.windowsBlockedBy(now) && previous && isRecord(previous.value) && previous.value.handle === handle &&
           typeof previous.value.id === 'string' && typeof previous.value.address === 'string') {
@@ -174,6 +190,15 @@ export class Catalog {
       if (checked.valid !== true) return deny('work_receipt_invalid');
       if (work.clientApproval && checked.clientApproved !== true) return deny('client_approval_required');
     }
+    // Standing may have changed while the verifier waited for the relay or Base.
+    const checkedAt = gate.nowSeconds();
+    if (Math.floor(checkedAt / 86400) !== day || (statement && statement.expires <= checkedAt))
+      return deny('request_expired');
+    if (sessions.windowsBlockedBy(checkedAt) && sessions.feedHealth().state !== 'none') return deny('standing_feed_unavailable');
+    const stopped = await halted();
+    if (stopped) return stopped;
+    if (limit === 100 && ((await sessions.refusalsFor(handle, device, checkedAt, keyid, now)).length ||
+        await sessions.rerunRequiredFor(handle, now, checkedAt))) return deny('presentation_no_longer_valid');
     if (decision && token && !await gate.claimResourceReuse(policy, token, decision)) return deny('presentation_no_longer_valid');
     if (limit === 100 && token && !sessions.windowsBlockedBy(now)) await state.putSessionRecord(grant, {
       version: now, forget_after: (day + 1) * 86400, value: { handle, device, id, address },

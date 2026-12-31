@@ -13,6 +13,8 @@ import { DOMAIN, forgeReputationToken, makeIssuer, makePresenter } from '../illu
 import { establishedPresenter, ILLUSTRATIVE_NOW as NOW } from '../illustrative/presenters.js';
 import { haltCommand, applyCommand } from '../operator.js';
 import { eventStream, type GateEvent } from '../events.js';
+import { AgentBindings, AGENT_BINDING_PATH } from '../agent-binding.js';
+import { signCompactJws } from '../provian-jws.js';
 import { publicHttps } from '../public-https.js';
 
 const bot = generateRequestKey();
@@ -32,7 +34,7 @@ function signed(body?: unknown): SignedRequest {
   return { ...req, headers: signRequest(req, { keyid: bot.thumbprint, privateKey: bot.privateKey, created: NOW }) };
 }
 const handle = 'standing_123456789012345';
-async function fixture(monitor = false, work?: WorkRequirement) {
+async function fixture(monitor = false, work?: WorkRequirement, fields: Record<string, unknown> | null = {}) {
   const issuer = makeIssuer();
   const state = createMemoryGateStateStore();
   const sessions = new SessionRegistry({ stateStore: state, requireFeed: false });
@@ -41,7 +43,13 @@ async function fixture(monitor = false, work?: WorkRequirement) {
   const events: GateEvent[] = [];
   const receipts = new PublicReceipts(gate, state, async e => { events.push(e); });
   const options = { gate, state, nonces: createMemorySeenStore(), receipts,
-    directory: async () => directory(), ...(work ? { work } : {}) };
+    directory: async (url: URL) => {
+      if (url.pathname !== AGENT_BINDING_PATH) return directory();
+      if (!fields) return new Response(null, { status: 404 });
+      return new Response(signCompactJws({ iss: 'https://provian.ai', host: 'bot.example', standing_handle: handle,
+        status: 'active', keys: [bot.thumbprint], iat: NOW, exp: NOW + 900, ...fields },
+        issuer.privateKey, issuer.kid, 'provian-agent-binding+jwt'), { headers: { 'content-type': 'application/jwt' } });
+    }, ...(work ? { work } : {}) };
   const catalog = new Catalog(options);
   const token = async (changes: Record<string, number> = {}, kid = bot.thumbprint) => {
     const e = await gate.issueChallenge(catalogPolicy);
@@ -132,13 +140,13 @@ test('operator command is signed, scoped, single-use and closes a live window ac
 test('owner halt survives a local resume, a restart and out-of-order feed entries', async () => {
   const { catalog, other, sessions, token } = await fixture();
   assert.equal((await catalog.read(signed({ token: await token() }))).body.limit, 100);
-  await sessions.apply({ kind: 'agent_halted', handle, seq: 2 }, NOW);
-  await sessions.apply({ kind: 'agent_resumed', handle, seq: 1 }, NOW);
+  await sessions.apply({ kind: 'owner_halted', handle, seq: 2 }, NOW);
+  await sessions.apply({ kind: 'owner_lifted', handle, seq: 1 }, NOW);
   await sessions.operatorHalt(bot.thumbprint, false, 2, NOW);
-  assert.equal((await other.read(signed())).body.reason, 'owner_halted');
+  assert.equal((await other.read(signed())).body.reason, 'presenter_halted');
   assert.equal((await other.session(bot.thumbprint)).ok, false);
-  assert.deepEqual(await sessions.refusalsFor(handle, null, NOW + 90000), ['owner_halted']);
-  await sessions.apply({ kind: 'agent_resumed', handle, seq: 3 }, NOW);
+  assert.deepEqual(await sessions.refusalsFor(handle, null, NOW + 90000), ['presenter_halted']);
+  await sessions.apply({ kind: 'owner_lifted', handle, seq: 3 }, NOW);
   assert.equal((await other.session(bot.thumbprint)).ok, false);
   assert.equal((await other.read(signed())).body.limit, 10);
 });
@@ -183,7 +191,73 @@ test('a failed threshold cannot detach an authenticated key from a standing halt
   assert.equal((await catalog.read(signed())).body.session, 'open');
   const proof = await token({ 'continuity.active_days': 2 });
   assert.equal((await catalog.read(signed({ token: proof }))).status, 403);
-  await sessions.apply({ kind: 'agent_halted', handle, seq: 1 }, NOW);
+  await sessions.apply({ kind: 'owner_halted', handle, seq: 1 }, NOW);
   assert.equal((await catalog.session(bot.thumbprint)).ok, false);
-  assert.equal((await catalog.read(signed())).body.reason, 'owner_halted');
+  assert.equal((await catalog.read(signed())).body.reason, 'presenter_halted');
+});
+
+test('verified directory alone allows ten but an absent or invalid signed binding never grants a record upgrade', async () => {
+  for (const fields of [null, { iss: 'elsewhere' }, { host: 'wrong.example' }, { exp: NOW },
+    { keys: [generateRequestKey().thumbprint] }, { standing_handle: 'another_valid_handle' }]) {
+    const { catalog, token } = await fixture(false, undefined, fields);
+    assert.equal((await catalog.read(signed())).body.limit, 10);
+    assert.equal((await catalog.read(signed({ token: await token() }))).status, 403);
+  }
+});
+
+test('a signed-only caller inherits owner halts without first presenting', async () => {
+  const { catalog, sessions, other } = await fixture();
+  assert.equal((await catalog.read(signed())).body.session, 'open');
+  await sessions.apply({ kind: 'owner_halted', handle, seq: 41 }, NOW);
+  assert.equal((await other.session(bot.thumbprint)).ok, false);
+  const refused = await other.read(signed());
+  assert.equal(refused.body.reason, 'presenter_halted');
+  assert.equal(refused.body.session, 'ended');
+  await sessions.apply({ kind: 'owner_lifted', handle, seq: 42 }, NOW);
+  assert.equal((await catalog.read(signed())).body.limit, 10);
+  const halted = await fixture(false, undefined, { status: 'halted' });
+  const first = await halted.catalog.read(signed());
+  assert.equal(first.body.reason, 'presenter_halted');
+  assert.equal(first.body.session, 'none');
+});
+
+test('an owner halt arriving during a work check blocks the read before it consumes quota', async () => {
+  const { catalog, sessions } = await fixture(false, { clientApproval: true, verify: async () => {
+    await sessions.apply({ kind: 'owner_halted', handle, seq: 1 }, NOW);
+    return { valid: true, clientApproved: true };
+  } });
+  const result = await catalog.read(signed({ work_receipt: 'checked' }));
+  assert.equal(result.status, 403);
+  assert.equal(result.body.reason, 'presenter_halted');
+  assert.equal(result.body.session, 'none');
+  assert.equal(result.body.used, undefined);
+});
+
+test('a cached binding refreshes on rotation or a newly selected key, never on a cache hit', async () => {
+  const { gate, sessions } = await fixture();
+  const issuer = makeIssuer();
+  const client = await Gate.create({ domain: DOMAIN, key: gate.key, jwks: issuer.jwks,
+    nowSeconds: () => NOW, sessions, relayVerify: false });
+  const next = generateRequestKey().thumbprint;
+  const rotated = 'standing_rotated_123456789012345';
+  let calls = 0;
+  const bindings = new AgentBindings(client, async url => {
+    assert.equal(url.href, 'https://bot.example' + AGENT_BINDING_PATH);
+    calls++;
+    return new Response(signCompactJws({ iss: 'https://provian.ai', host: 'bot.example',
+      standing_handle: calls > 2 ? rotated : handle, status: 'active', iat: NOW, exp: NOW + 60,
+      keys: calls === 1 ? [bot.thumbprint] : [next] }, issuer.privateKey, issuer.kid, 'provian-agent-binding+jwt'),
+    { headers: { 'content-type': 'application/jwt' } });
+  });
+  const lookup = (key: string) => bindings.lookup('https://bot.example', key);
+  assert.equal((await lookup(bot.thumbprint))?.handle, handle);
+  assert.equal((await lookup(bot.thumbprint))?.handle, handle);
+  assert.equal(calls, 1);
+  assert.equal((await lookup(next))?.handle, handle);
+  assert.equal(calls, 2);
+  await sessions.apply({ kind: 'key_rotated', handle, seq: 41 }, NOW);
+  await sessions.apply({ kind: 'owner_halted', handle: rotated, seq: 42 }, NOW);
+  assert.equal((await lookup(next))?.handle, rotated);
+  assert.equal(calls, 3);
+  assert.deepEqual(await sessions.refusalsFor(rotated, null, NOW), ['presenter_halted']);
 });

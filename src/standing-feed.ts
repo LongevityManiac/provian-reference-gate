@@ -2,8 +2,10 @@
  * THE STANDING FEED — how a gate learns, without calling Provian, that a window it holds should end.
  *
  * Provian publishes a signed, hash-chained feed of standing events to a CDN. A gate polls it; it
- * never polls the relay. Each event names an opaque handle that only someone holding a
- * presentation from that presenter can match:
+ * never polls the relay. Events reference an opaque handle from a verified presentation or agent statement.
+ *
+ *   owner_halted      the owner halted the agent           → end windows and refuse this handle
+ *   owner_lifted      a later sequence lifts that halt     → allow fresh checks
  *
  *   key_rotated       the presenter's key rotated          → end windows with that handle
  *   device_revoked    a device was revoked                  → end windows with that device_ref
@@ -28,7 +30,8 @@
  * suspended at once). A head older than `maxStalenessSeconds`, or no verified head at all, marks it
  * STALE (windows suspended: fresh presentations only) until a fresh head verifies.
  *
- * A fresh subscriber replays from genesis. An earlier segment may still hold a live halt.
+ * A fresh subscriber verifies feed/v1/halts.json (provian-standing-halts+jwt) first,
+ * then checks the chain from genesis, skipping owner events covered by that snapshot.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
@@ -39,6 +42,8 @@ import type { SessionRegistry } from './sessions.js';
 import { GateStateError, type GateStateStore } from './state-store.js';
 
 export const STANDING_FEED_TYP = 'provian-standing-feed+jwt';
+export const HALTS_PATH = 'feed/v1/halts.json';
+export const HALTS_TYP = 'provian-standing-halts+jwt';
 export const FEED_HEAD_PATH = 'feed/v1/head.json';
 export const feedSegmentPath = (seqStart: number): string => `feed/v1/segments/${String(seqStart).padStart(12, '0')}.json`;
 /** The `prev` of the first entry the feed ever carries. */
@@ -72,6 +77,7 @@ export interface FeedHead {
 
 /** Where the subscriber is: the last applied entry and the segment it sits in. */
 export interface FeedCursor {
+  readonly halts_through?: number;
   readonly seq: number;
   readonly segment: number;
   /** Hash of the last applied entry (null when the feed had no entries yet). */
@@ -92,7 +98,7 @@ export function createMemoryFeedCursorStore(initial: FeedCursor | null = null): 
 
 /** Keep the feed checkpoint beside shared windows. Never advance it before applying its entries. */
 export function createSharedFeedCursorStore(state: GateStateStore, feedUrl: string): FeedCursorStore {
-  const key = JSON.stringify(['feed-cursor-from-genesis', new URL(feedUrl).href.replace(/\/+$/, '')]);
+  const key = JSON.stringify(['feed-cursor-owner-halts-v1', new URL(feedUrl).href.replace(/\/+$/, '')]);
   return {
     async load() {
       const record = await state.getSessionRecord(key, 0);
@@ -125,7 +131,7 @@ export function createFileFeedCursorStore(file: string): FeedCursorStore {
 }
 
 function isCursor(v: unknown): v is FeedCursor {
-  return isRecord(v) && Number.isInteger(v.seq) && (v.seq as number) >= 0 && Number.isInteger(v.segment) && (v.segment as number) >= 0 &&
+  return isRecord(v) && (v.halts_through === undefined || (typeof v.halts_through === 'number' && Number.isSafeInteger(v.halts_through) && v.halts_through >= 0)) && Number.isInteger(v.seq) && (v.seq as number) >= 0 && Number.isInteger(v.segment) && (v.segment as number) >= 0 &&
     (v.entry_hash === null || (typeof v.entry_hash === 'string' && SHA256_TAGGED_RE.test(v.entry_hash))) &&
     (v.segment_prev === null || (typeof v.segment_prev === 'string' && SHA256_TAGGED_RE.test(v.segment_prev)));
 }
@@ -149,7 +155,7 @@ function parseSegment(p: Record<string, unknown>): FeedSegment | null {
   if (p.prev_segment_sha256 !== null && (typeof p.prev_segment_sha256 !== 'string' || !SHA256_TAGGED_RE.test(p.prev_segment_sha256))) return null;
   for (const e of p.entries as unknown[]) {
     if (!isRecord(e) || !Number.isInteger(e.seq) || typeof e.handle !== 'string' || e.handle.length === 0 || typeof e.kind !== 'string' ||
-      (e.device_ref !== undefined && typeof e.device_ref !== 'string') || typeof e.prev !== 'string' || !SHA256_TAGGED_RE.test(e.prev) ||
+      (e.device_ref !== undefined && (typeof e.device_ref !== 'string' || e.kind === 'owner_halted' || e.kind === 'owner_lifted')) || typeof e.prev !== 'string' || !SHA256_TAGGED_RE.test(e.prev) ||
       feedTimeSeconds(e.at) === null) return null;
   }
   return p as unknown as FeedSegment;
@@ -201,7 +207,7 @@ export class StandingFeedSubscriber {
     o.registry.setFeedHealth({ state: 'stale', reason: 'feed_not_yet_read' });
   }
 
-  private async fetchJws(rel: string): Promise<Record<string, unknown>> {
+  private async fetchJws(rel: string, typ = STANDING_FEED_TYP): Promise<Record<string, unknown>> {
     let res: Response;
     try {
       res = await this.fetchFn(`${this.base}/${rel}`, { headers: { accept: 'application/jose, application/json, text/plain' }, signal: AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS), redirect: 'error' });
@@ -211,10 +217,10 @@ export class StandingFeedSubscriber {
     if (text.length > MAX_FEED_FILE_BYTES) throw new FeedIntegrityError('feed_file_too_large');
     // The body is the raw compact JWS, nothing else.
     if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(text)) throw new FeedIntegrityError('feed_file_malformed');
-    let v = verifyProvianJws(text, this.o.jwks(), STANDING_FEED_TYP, { requireIssuer: true });
+    let v = verifyProvianJws(text, this.o.jwks(), typ, { requireIssuer: true });
     if (!v.ok && v.reason === 'jws_unknown_kid' && this.o.refreshJwks) {
       const refreshed = await this.o.refreshJwks().catch(() => null);
-      if (refreshed && refreshed.length > 0) v = verifyProvianJws(text, refreshed, STANDING_FEED_TYP, { requireIssuer: true });
+      if (refreshed && refreshed.length > 0) v = verifyProvianJws(text, refreshed, typ, { requireIssuer: true });
     }
     if (!v.ok) throw new FeedIntegrityError(`feed_${v.reason}`);
     return v.payload;
@@ -235,6 +241,17 @@ export class StandingFeedSubscriber {
     return { status: 'stale', reason, applied: 0 };
   }
 
+  /** A snapshot is authoritative through its sequence. Replaying older history
+   * still matters for device revocations and rotations, never for owner status. */
+  private async haltSnapshot(): Promise<{ seq: number; handles: string[] }> {
+    const p = await this.fetchJws(HALTS_PATH, HALTS_TYP);
+    if (typeof p.as_of_seq !== 'number' || !Number.isSafeInteger(p.as_of_seq) || p.as_of_seq < 0 ||
+        feedTimeSeconds(p.at) === null || !Array.isArray(p.handles) ||
+        p.handles.some(h => typeof h !== 'string' || !h) || new Set(p.handles).size !== p.handles.length ||
+        (p.as_of_seq === 0 && p.handles.length)) throw new FeedIntegrityError('feed_halts_malformed');
+    return { seq: p.as_of_seq, handles: p.handles };
+  }
+
   /** One poll: read the head, verify and apply everything new, persist the cursor. */
   private pending: Promise<FeedPollResult> | undefined;
 
@@ -245,13 +262,25 @@ export class StandingFeedSubscriber {
   private async readFeed(): Promise<FeedPollResult> {
     let applied = 0;
     try {
+      let cursor = await this.o.cursorStore.load();
+      const snapshot = cursor ? null : await this.haltSnapshot();
       const head = parseHead(await this.fetchJws(FEED_HEAD_PATH));
       if (!head) throw new FeedIntegrityError('feed_head_malformed');
       const now = this.now();
       const generatedAt = feedTimeSeconds(head.generated_at) as number;
       if (generatedAt > now + FUTURE_SKEW_SECONDS) throw new FeedIntegrityError('feed_head_from_future');
 
-      let cursor = await this.o.cursorStore.load();
+      if (snapshot && snapshot.seq > head.latest_seq) throw new Error('feed_cdn_propagation_skew');
+      if (snapshot) {
+        for (const handle of snapshot.handles)
+          await this.o.registry.apply({ kind: 'owner_halted', handle, seq: snapshot.seq }, now);
+      }
+      const haltFloor = snapshot?.seq ?? cursor?.halts_through ?? 0;
+      const apply = async (e: FeedEntry) => {
+        if (e.seq <= haltFloor && (e.kind === 'owner_halted' || e.kind === 'owner_lifted')) return;
+        await this.o.registry.apply(e, this.now());
+        applied++;
+      };
       if (cursor && head.latest_seq < cursor.seq) throw new FeedIntegrityError('feed_rollback');
 
       if (!cursor && head.latest_segment > 1) {
@@ -273,8 +302,8 @@ export class StandingFeedSubscriber {
           lastSeq = e.seq;
         }
         if (seg.entries.length > 0 && lastSeq !== head.latest_seq) throw new FeedIntegrityError('feed_head_seq_mismatch');
-        for (const e of seg.entries) { await this.o.registry.apply(e, this.now()); applied++; }
-        cursor = { seq: lastSeq, segment: seg.segment, entry_hash: lastHash, segment_prev: seg.prev_segment_sha256 };
+        for (const e of seg.entries) await apply(e);
+        cursor = { ...(lastSeq < haltFloor ? { halts_through: haltFloor } : {}), seq: lastSeq, segment: seg.segment, entry_hash: lastHash, segment_prev: seg.prev_segment_sha256 };
         await this.o.cursorStore.save(cursor);
       }
 
@@ -308,8 +337,8 @@ export class StandingFeedSubscriber {
           lastSeq = e.seq;
           fresh.push(e);
         }
-        for (const e of fresh) { await this.o.registry.apply(e, this.now()); applied++; }
-        cursor = { seq: lastSeq, segment: seg.segment, entry_hash: lastHash, segment_prev: seg.prev_segment_sha256 };
+        for (const e of fresh) await apply(e);
+        cursor = { ...(lastSeq < haltFloor ? { halts_through: haltFloor } : {}), seq: lastSeq, segment: seg.segment, entry_hash: lastHash, segment_prev: seg.prev_segment_sha256 };
         if (lastSeq < head.latest_seq) {
           if (segLast !== lastSeq) throw new FeedIntegrityError('feed_seq_gap');
           // The next segment starts after this one and must name this one's hash.

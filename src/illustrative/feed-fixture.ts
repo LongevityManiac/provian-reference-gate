@@ -5,7 +5,7 @@
  */
 import { sha256Tagged } from '../canonical.js';
 import { signCompactJws } from '../provian-jws.js';
-import { FEED_GENESIS_PREV, FEED_HEAD_PATH, STANDING_FEED_TYP, feedSegmentPath, type FeedEntry, type FeedSegment } from '../standing-feed.js';
+import { HALTS_PATH, HALTS_TYP, FEED_GENESIS_PREV, FEED_HEAD_PATH, STANDING_FEED_TYP, feedSegmentPath, type FeedEntry, type FeedSegment } from '../standing-feed.js';
 import type { Issuer } from './forge.js';
 
 export { FEED_GENESIS_PREV };
@@ -25,7 +25,13 @@ export class FeedFixture {
 
   constructor(private readonly issuer: Issuer, nowSeconds: number, readonly baseUrl = 'https://feed.example.net') {
     this.generatedAt = nowSeconds;
+    this.snapshot(0, []);
     this.publish();
+  }
+
+  snapshot(seq: number, handles: readonly string[]): void {
+    this.files.set(HALTS_PATH, signCompactJws({ iss: 'https://provian.ai', as_of_seq: seq, at: this.generatedAt * 1000, handles },
+      this.issuer.privateKey, this.issuer.kid, HALTS_TYP));
   }
 
   /** Append events; `newSegment` starts a fresh segment first. Republishes the head. */

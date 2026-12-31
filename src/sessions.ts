@@ -43,7 +43,7 @@ export interface SessionRegistryOptions {
   readonly stateStore?: GateStateStore;
 }
 
-export type FeedEventKind = 'key_rotated' | 'device_revoked' | 'adverse_event' | 'adverse_outcome' | 'outcome_withdrawn' | 'agent_halted' | 'agent_resumed';
+export type FeedEventKind = 'key_rotated' | 'device_revoked' | 'adverse_event' | 'adverse_outcome' | 'outcome_withdrawn' | 'owner_halted' | 'owner_lifted';
 
 export interface HaltEvent {
   source: 'owner' | 'operator';
@@ -135,6 +135,13 @@ export class SessionRegistry {
     return reason ? { ok: false, reason } : { ok: true, window: w };
   }
 
+  /** A refusal alone is no evidence that this key had a usable window. */
+  async catalogSessionState(thumbprint: string, now: number, fingerprint: string): Promise<'open' | 'ended' | 'none'> {
+    const window = await this.readWindow(thumbprint, 'catalog', now, fingerprint);
+    if (!window || now >= window.expires_at) return 'none';
+    return await this.invalidated(window, now) ? 'ended' : 'open';
+  }
+
   private async invalidated(w: SessionWindow, now: number): Promise<WindowRefusal | null> {
     const [ended, rerun, binding] = await Promise.all([
       this.refusalsFor(w.handle, w.device_ref, now, w.thumbprint, w.opened_at),
@@ -170,7 +177,7 @@ export class SessionRegistry {
     const e = record.value;
     if (!isRecord(e) || e.target !== target || e.source !== source || typeof e.halted !== 'boolean' ||
         typeof e.at !== 'number' || !Number.isSafeInteger(e.at)) throw new GateStateError('invalid halt record');
-    if (e.halted) return source + '_halted';
+    if (e.halted) return source === 'owner' ? 'presenter_halted' : 'operator_halted';
     return opened !== undefined && opened <= e.at ? 'session_ended' : null;
   }
 
@@ -178,8 +185,8 @@ export class SessionRegistry {
   async apply(event: { kind: string; handle: string; device_ref?: string | undefined; seq: number }, observedAt: number): Promise<void> {
     const ref = event.kind === 'device_revoked' ? event.device_ref : event.handle;
     if (!ref) return;
-    if (event.kind === 'agent_halted' || event.kind === 'agent_resumed') {
-      await this.setHalt({ source: 'owner', target: ref, halted: event.kind === 'agent_halted', version: event.seq, at: observedAt });
+    if (event.kind === 'owner_halted' || event.kind === 'owner_lifted') {
+      await this.setHalt({ source: 'owner', target: ref, halted: event.kind === 'owner_halted', version: event.seq, at: observedAt });
       return;
     }
     const group = event.kind === 'key_rotated' ? 'rotation' : event.kind === 'device_revoked' ? 'revocation' : 'rerun';
@@ -197,15 +204,40 @@ export class SessionRegistry {
     return rerun.value >= sinceSeconds;
   }
 
+  async rotated(handle: string, now: number): Promise<boolean> {
+    return !!await this.store.getSessionRecord(JSON.stringify(['rotation', handle]), now);
+  }
+
+  // A live signed statement can arrive before its feed entry. Close existing windows
+  // immediately. Only the ordered feed may change the durable owner halt.
+  async observeHaltedBinding(handle: string, issued: number, expires: number, now: number): Promise<void> {
+    await this.store.putSessionRecord(JSON.stringify(['binding-stop', handle]), {
+      version: issued, forget_after: Math.max(expires, now + this.memorySeconds), value: { expires, at: now },
+    });
+  }
+
+  private async bindingStop(handle: string, now: number, opened?: number): Promise<string | null> {
+    const rec = await this.store.getSessionRecord(JSON.stringify(['binding-stop', handle]), now);
+    if (!rec) return null;
+    if (!isRecord(rec.value) || typeof rec.value.at !== 'number' || typeof rec.value.expires !== 'number')
+      throw new GateStateError('invalid binding halt');
+    if (opened !== undefined && opened <= rec.value.at) return 'session_ended';
+    const feed = await this.store.getSessionRecord(JSON.stringify(['halt', 'owner', handle]), now);
+    if (feed && isRecord(feed.value) && feed.value.halted === false &&
+        typeof feed.value.at === 'number' && feed.value.at >= rec.value.at) return null;
+    return rec.value.expires > now ? 'presenter_halted' : null;
+  }
+
   /** Named refusals for a fresh presentation after its handle rotated or its device was revoked. */
   async refusalsFor(handle: string | null, deviceRef: string | null, now: number, key?: string | null, opened?: number): Promise<string[]> {
-    const [rotation, revocation, owner, operator, localKey] = await Promise.all([
+    const [rotation, revocation, owner, operator, localKey, statement] = await Promise.all([
       handle && this.store.getSessionRecord(JSON.stringify(['rotation', handle]), now),
       deviceRef && this.store.getSessionRecord(JSON.stringify(['revocation', deviceRef]), now),
       handle && this.haltReason('owner', handle, opened),
       handle && this.haltReason('operator', handle, opened),
       key && this.haltReason('operator', key, opened),
+      handle && this.bindingStop(handle, now, opened),
     ]);
-    return [...new Set([owner, operator, localKey].filter((r): r is string => !!r)), ...(rotation ? ['standing_handle_rotated'] : []), ...(revocation ? ['device_revoked'] : [])];
+    return [...new Set([owner, operator, localKey, statement].filter((r): r is string => !!r)), ...(rotation ? ['standing_handle_rotated'] : []), ...(revocation ? ['device_revoked'] : [])];
   }
 }

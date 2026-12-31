@@ -271,16 +271,39 @@ test('H-4, M-3, M-4: broken stays latched across fetch errors; CDN propagation s
 
 test('an owner halt in an earlier signed segment blocks new presentations and permanently ends old sessions', async () => {
   const s = setup();
-  s.feed.append([{ kind: 'agent_halted', handle: H(1) }]);
+  s.feed.append([{ kind: 'owner_halted', handle: H(1) }]);
   s.feed.append([{ kind: 'adverse_event', handle: H(2) }], { newSegment: true });
   s.registry.setFeedHealth({ state: 'fresh', head_generated_at: NOW });
   const key = await windowFor(s.registry, H(1), null);
   assert.equal((await s.registry.find(key, 'p', NOW)).ok, true);
   assert.equal((await s.sub.poll()).applied, 2);
-  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), ['owner_halted']);
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), ['presenter_halted']);
   assert.equal((await s.registry.find(key, 'p', NOW)).ok, false);
-  s.feed.append([{ kind: 'agent_resumed', handle: H(1) }], { newSegment: true });
+  s.feed.append([{ kind: 'owner_lifted', handle: H(1) }], { newSegment: true });
   assert.equal((await s.sub.poll()).applied, 1);
   assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), []);
   assert.equal((await s.registry.find(key, 'p', NOW)).ok, false);
+});
+
+test('a signed snapshot blocks a cold gate, supersedes old owner events and only a higher sequence lifts', async () => {
+  const s = setup();
+  s.feed.append([{ kind: 'owner_halted', handle: H(2) }, { kind: 'owner_lifted', handle: H(1) }]);
+  s.feed.snapshot(2, [H(1)]);
+  s.feed.append([{ kind: 'adverse_event', handle: H(3) }], { newSegment: true });
+  assert.equal((await s.sub.poll()).status, 'fresh');
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), ['presenter_halted']);
+  assert.deepEqual(await s.registry.refusalsFor(H(2), null, NOW), []);
+  s.feed.files.delete('feed/v1/halts.json');
+  s.feed.append([{ kind: 'owner_lifted', handle: H(1) }], { newSegment: true, at: NOW - 86400 });
+  assert.equal((await s.sub.poll()).applied, 1);
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), []);
+});
+
+test('a different JWS type cannot seed halts, and owner events cannot target devices', async () => {
+  const s = setup();
+  s.feed.files.set('feed/v1/halts.json', s.feed.sign({ as_of_seq: 0, handles: [], at: NOW }));
+  assert.equal((await s.sub.poll()).status, 'broken');
+  s.feed.snapshot(0, []);
+  s.feed.append([{ kind: 'owner_halted', handle: H(1), device_ref: D(1) }]);
+  assert.equal((await s.sub.poll()).status, 'broken');
 });
