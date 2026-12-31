@@ -28,8 +28,7 @@
  * suspended at once). A head older than `maxStalenessSeconds`, or no verified head at all, marks it
  * STALE (windows suspended: fresh presentations only) until a fresh head verifies.
  *
- * A fresh subscriber (no cursor) starts at the head's latest segment, verifies it against the head,
- * and applies its entries.
+ * A fresh subscriber replays from genesis. An earlier segment may still hold a live halt.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
@@ -93,7 +92,7 @@ export function createMemoryFeedCursorStore(initial: FeedCursor | null = null): 
 
 /** Keep the feed checkpoint beside shared windows. Never advance it before applying its entries. */
 export function createSharedFeedCursorStore(state: GateStateStore, feedUrl: string): FeedCursorStore {
-  const key = JSON.stringify(['feed-cursor', new URL(feedUrl).href.replace(/\/+$/, '')]);
+  const key = JSON.stringify(['feed-cursor-from-genesis', new URL(feedUrl).href.replace(/\/+$/, '')]);
   return {
     async load() {
       const record = await state.getSessionRecord(key, 0);
@@ -237,7 +236,13 @@ export class StandingFeedSubscriber {
   }
 
   /** One poll: read the head, verify and apply everything new, persist the cursor. */
-  async poll(): Promise<FeedPollResult> {
+  private pending: Promise<FeedPollResult> | undefined;
+
+  poll(): Promise<FeedPollResult> {
+    return this.pending ??= this.readFeed().finally(() => { this.pending = undefined; });
+  }
+
+  private async readFeed(): Promise<FeedPollResult> {
     let applied = 0;
     try {
       const head = parseHead(await this.fetchJws(FEED_HEAD_PATH));
@@ -249,8 +254,11 @@ export class StandingFeedSubscriber {
       let cursor = await this.o.cursorStore.load();
       if (cursor && head.latest_seq < cursor.seq) throw new FeedIntegrityError('feed_rollback');
 
+      if (!cursor && head.latest_segment > 1) {
+        cursor = { seq: 0, segment: 1, entry_hash: null, segment_prev: null };
+      }
       if (!cursor) {
-        // Bootstrap: the latest segment, checked against the head.
+        // Empty feed or its first segment.
         const seg = await this.segment(head.latest_segment);
         const segLastBoot = seg.entries.length > 0 ? seg.entries[seg.entries.length - 1]!.seq : seg.segment - 1;
         if (segLastBoot > head.latest_seq) throw new Error('feed_cdn_propagation_skew');
@@ -279,6 +287,7 @@ export class StandingFeedSubscriber {
         if (seg.entries.length > 0 && seg.entries[0]!.seq !== seg.segment) throw new FeedIntegrityError('feed_seq_gap');
         const segLast = seg.entries.length > 0 ? seg.entries[seg.entries.length - 1]!.seq : seg.segment - 1;
         if (seg.segment === head.latest_segment) {
+          if (segLast < head.latest_seq) throw new FeedIntegrityError('feed_head_seq_mismatch');
           if (segLast > head.latest_seq) throw new Error('feed_cdn_propagation_skew');
           if (sha256Tagged(seg) !== head.segment_sha256) throw new FeedIntegrityError('feed_head_segment_mismatch');
         }

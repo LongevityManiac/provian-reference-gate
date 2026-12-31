@@ -1,6 +1,6 @@
 {
   "name": "provian-reference-gate",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "The reference gate for Provian presentations: serve your domain identity, issue a signed challenge, verify once, evaluate your predicates, decide. A standalone service and a library.",
   "license": "MIT",
@@ -21,10 +21,11 @@
     "demo:reads": "npm run build --silent && node dist/read-demo.js",
     "contrast": "node dist/contrast.js",
     "reverify-admission": "node dist/reverify-admission.js",
-    "test": "npm run build && node --test dist/test/gate.test.js dist/test/report.test.js dist/test/admission.test.js dist/test/http-signature.test.js dist/test/gate-action.test.js dist/test/outcome.test.js dist/test/standing-feed.test.js dist/test/enforcement.test.js dist/test/sessions.test.js dist/test/signed-fetch.test.js dist/test/state.test.js dist/test/monitor.test.js dist/test/receiver-evidence.test.js dist/test/service-history.test.js dist/test/read-demo.test.js dist/test/file-demo.test.js"
+    "test": "npm run build && node --test dist/test/gate.test.js dist/test/report.test.js dist/test/admission.test.js dist/test/http-signature.test.js dist/test/gate-action.test.js dist/test/outcome.test.js dist/test/standing-feed.test.js dist/test/enforcement.test.js dist/test/sessions.test.js dist/test/signed-fetch.test.js dist/test/state.test.js dist/test/monitor.test.js dist/test/receiver-evidence.test.js dist/test/service-history.test.js dist/test/read-demo.test.js dist/test/file-demo.test.js dist/test/catalog.test.js",
+    "control": "node dist/control.js"
   },
   "dependencies": {
-    "@provian/agent-sdk": "1.30.2",
+    "@provian/agent-sdk": "1.31.0",
     "qrcode": "^1.5.4",
     "viem": "2.53.1"
   },
@@ -34,6 +35,6 @@
     "typescript": "^5.6.0"
   },
   "overrides": {
-    "ws": "8.23.0"
+    "ws": "8.23.4"
   }
 }

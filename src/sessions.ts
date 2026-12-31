@@ -31,6 +31,7 @@ export type WindowRefusal =
   | 'session_feed_absent';
 
 export interface SessionRegistryOptions {
+  readonly onHalt?: (event: HaltEvent) => Promise<void>;
   /** Window lifetime. Default 900 s; at most one day. */
   readonly ttlSeconds?: number;
   /** Windows open only while a standing feed is attached and fresh. Default true. */
@@ -42,9 +43,18 @@ export interface SessionRegistryOptions {
   readonly stateStore?: GateStateStore;
 }
 
-export type FeedEventKind = 'key_rotated' | 'device_revoked' | 'adverse_event' | 'adverse_outcome' | 'outcome_withdrawn';
+export type FeedEventKind = 'key_rotated' | 'device_revoked' | 'adverse_event' | 'adverse_outcome' | 'outcome_withdrawn' | 'agent_halted' | 'agent_resumed';
+
+export interface HaltEvent {
+  source: 'owner' | 'operator';
+  target: string;
+  halted: boolean;
+  version: number;
+  at: number;
+}
 
 export class SessionRegistry {
+  private readonly onHalt: SessionRegistryOptions['onHalt'];
   readonly ttlSeconds: number;
   readonly requireFeed: boolean;
   private readonly memorySeconds: number;
@@ -55,6 +65,7 @@ export class SessionRegistry {
   constructor(o: SessionRegistryOptions = {}) {
     const ttl = o.ttlSeconds ?? 900;
     if (!Number.isInteger(ttl) || ttl <= 0 || ttl > 86_400) throw new Error('session ttlSeconds must be 1..86400');
+    this.onHalt = o.onHalt;
     this.ttlSeconds = ttl;
     this.requireFeed = o.requireFeed !== false;
     this.maxHeadAgeSeconds = o.maxHeadAgeSeconds ?? 900;
@@ -124,7 +135,7 @@ export class SessionRegistry {
 
   private async invalidated(w: SessionWindow, now: number): Promise<WindowRefusal | null> {
     const [ended, rerun] = await Promise.all([
-      this.refusalsFor(w.handle, w.device_ref, now),
+      this.refusalsFor(w.handle, w.device_ref, now, w.thumbprint, w.opened_at),
       this.store.getSessionRecord(JSON.stringify(['rerun', w.handle]), now),
     ]);
     if (ended.length > 0) return 'session_none';
@@ -133,10 +144,40 @@ export class SessionRegistry {
     return rerun.value >= w.opened_at ? 'session_rerun_required' : null;
   }
 
+  /** An operator cannot clear an owner halt, nor can a later lift revive old windows. */
+  private async setHalt(event: HaltEvent): Promise<boolean> {
+    const key = JSON.stringify(['halt', event.source, event.target]);
+    const current = await this.store.getSessionRecord(key, 0);
+    if (current && current.version >= event.version) return false;
+    await this.store.putSessionRecord(key, { version: event.version, forget_after: Number.MAX_SAFE_INTEGER, value: event });
+    const saved = await this.store.getSessionRecord(key, 0);
+    if (saved?.version !== event.version || !isRecord(saved.value) || saved.value.halted !== event.halted) return false;
+    await this.onHalt?.(event);
+    return true;
+  }
+
+  async operatorHalt(target: string, halted: boolean, version: number, now: number): Promise<boolean> {
+    return this.setHalt({ source: 'operator', target, halted, version, at: now });
+  }
+
+  private async haltReason(source: 'owner' | 'operator', target: string, opened?: number): Promise<string | null> {
+    const record = await this.store.getSessionRecord(JSON.stringify(['halt', source, target]), 0);
+    if (!record) return null;
+    const e = record.value;
+    if (!isRecord(e) || e.target !== target || e.source !== source || typeof e.halted !== 'boolean' ||
+        typeof e.at !== 'number' || !Number.isSafeInteger(e.at)) throw new GateStateError('invalid halt record');
+    if (e.halted) return source + '_halted';
+    return opened !== undefined && opened <= e.at ? 'session_ended' : null;
+  }
+
   /** The feed subscriber calls this only after verifying the signed feed segment. */
   async apply(event: { kind: string; handle: string; device_ref?: string | undefined; seq: number }, observedAt: number): Promise<void> {
     const ref = event.kind === 'device_revoked' ? event.device_ref : event.handle;
     if (!ref) return;
+    if (event.kind === 'agent_halted' || event.kind === 'agent_resumed') {
+      await this.setHalt({ source: 'owner', target: ref, halted: event.kind === 'agent_halted', version: event.seq, at: observedAt });
+      return;
+    }
     const group = event.kind === 'key_rotated' ? 'rotation' : event.kind === 'device_revoked' ? 'revocation' : 'rerun';
     await this.store.putSessionRecord(JSON.stringify([group, ref]), {
       version: event.seq, forget_after: observedAt + this.memorySeconds, value: observedAt,
@@ -153,11 +194,14 @@ export class SessionRegistry {
   }
 
   /** Named refusals for a fresh presentation after its handle rotated or its device was revoked. */
-  async refusalsFor(handle: string | null, deviceRef: string | null, now: number): Promise<string[]> {
-    const [rotation, revocation] = await Promise.all([
+  async refusalsFor(handle: string | null, deviceRef: string | null, now: number, key?: string | null, opened?: number): Promise<string[]> {
+    const [rotation, revocation, owner, operator, localKey] = await Promise.all([
       handle && this.store.getSessionRecord(JSON.stringify(['rotation', handle]), now),
       deviceRef && this.store.getSessionRecord(JSON.stringify(['revocation', deviceRef]), now),
+      handle && this.haltReason('owner', handle, opened),
+      handle && this.haltReason('operator', handle, opened),
+      key && this.haltReason('operator', key, opened),
     ]);
-    return [...(rotation ? ['standing_handle_rotated'] : []), ...(revocation ? ['device_revoked'] : [])];
+    return [...new Set([owner, operator, localKey].filter((r): r is string => !!r)), ...(rotation ? ['standing_handle_rotated'] : []), ...(revocation ? ['device_revoked'] : [])];
   }
 }

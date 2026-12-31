@@ -111,10 +111,10 @@ test('a cold subscriber reads every intervening segment before reusing shared wi
   assert.equal((await first.registry.find(window, 'p', NOW)).ok, true);
   feed.append([{ kind: 'device_revoked', handle: H(1), device_ref: D(1) }], { at: NOW - 100_000 });
   feed.append([{ kind: 'adverse_outcome', handle: H(2) }], { newSegment: true });
-  // An empty checkpoint sees only the latest segment and misses the earlier revocation.
+  // An empty checkpoint must replay the earlier revocation too.
   const isolated = make(false);
-  assert.equal((await isolated.sub.poll()).applied, 1);
-  assert.equal((await isolated.registry.find(window, 'p', NOW)).ok, true);
+  assert.equal((await isolated.sub.poll()).applied, 2);
+  assert.equal((await isolated.registry.find(window, 'p', NOW)).ok, false);
   const cold = make(true);
   assert.equal((await cold.sub.poll()).applied, 2);
   assert.deepEqual(await cold.registry.find(window, 'p', NOW), { ok: false, reason: 'session_none' });
@@ -267,4 +267,20 @@ test('H-4, M-3, M-4: broken stays latched across fetch errors; CDN propagation s
     nowSeconds: () => NOW,
   });
   assert.equal((await sub4.poll()).status, 'fresh');
+});
+
+test('an owner halt in an earlier signed segment blocks new presentations and permanently ends old sessions', async () => {
+  const s = setup();
+  s.feed.append([{ kind: 'agent_halted', handle: H(1) }]);
+  s.feed.append([{ kind: 'adverse_event', handle: H(2) }], { newSegment: true });
+  s.registry.setFeedHealth({ state: 'fresh', head_generated_at: NOW });
+  const key = await windowFor(s.registry, H(1), null);
+  assert.equal((await s.registry.find(key, 'p', NOW)).ok, true);
+  assert.equal((await s.sub.poll()).applied, 2);
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), ['owner_halted']);
+  assert.equal((await s.registry.find(key, 'p', NOW)).ok, false);
+  s.feed.append([{ kind: 'agent_resumed', handle: H(1) }], { newSegment: true });
+  assert.equal((await s.sub.poll()).applied, 1);
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), []);
+  assert.equal((await s.registry.find(key, 'p', NOW)).ok, false);
 });

@@ -26,12 +26,22 @@ import { AdmissionLogError } from './admission.js';
 import { GateStateError } from './state-store.js';
 import type { GatePolicy } from './types.js';
 import { authorizeRequest, type PaymentConfig } from './challenge-response.js';
-import type { SignedRequest } from './http-signature.js';
+import { isRecord } from './canonical.js';
+import { applyCommand } from './operator.js';
+import { DIRECTORY_PATH, DIRECTORY_TYPE, directoryKey } from './web-bot-auth.js';
+import { receiptPage, type PublicReceipts } from './public-receipt.js';
+import type { Catalog } from './catalog.js';
+import type { Ed25519PublicJwk, SignedRequest } from './http-signature.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
 
 export interface GateServiceOptions {
   readonly gate: Gate;
+  readonly catalog?: Catalog;
+  readonly receipts?: PublicReceipts;
+  readonly operator?: Ed25519PublicJwk | null;
+  readonly refreshFeed?: () => Promise<void>;
+  readonly directory?: { body: string; input: string; signature: string; digest: string; kid: string };
   readonly policies: Readonly<Record<string, GatePolicy>>;
   /** Payment requirements by policy slug. */
   readonly payments?: Readonly<Record<string, PaymentConfig>>;
@@ -74,15 +84,57 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
   return async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+      if (req.method === 'GET' && url.pathname === DIRECTORY_PATH && o.directory) {
+        const d = o.directory;
+        const headers = { 'content-type': DIRECTORY_TYPE, 'signature-input': d.input, signature: d.signature, 'content-digest': d.digest, 'cache-control': 'no-store' };
+        if (await directoryKey(gate.domain, new Response(d.body, { headers }), d.kid, gate.nowSeconds())) {
+          res.writeHead(200, headers);
+          res.end(d.body);
+        } else json(res, 404, { error: 'directory expired' });
+        return;
+      }
       if (req.method === 'GET' && url.pathname === REQUESTER_WELL_KNOWN_PATH) {
         json(res, 200, gate.wellKnownDocument());
         return;
+      }
+      if (o.catalog && o.receipts) {
+        if (url.pathname !== '/operator/halt') res.setHeader('access-control-allow-origin', '*');
+        const match = /^\/receipts\/([a-f0-9-]{36})(\.json)?$/.exec(url.pathname);
+        if (req.method === 'GET' && match) {
+          const receipt = await o.receipts.read(match[1]!);
+          if (!receipt) { json(res, 404, { error: 'receipt not found' }); return; }
+          if (match[2]) json(res, 200, receipt);
+          else {
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+              'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'" });
+            res.end(receiptPage);
+          }
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/operator/halt' && o.operator) {
+          const result = await applyCommand(gate, o.catalog, o.operator, await readJson(req));
+          if (!result) { json(res, 403, { error: 'invalid or repeated command' }); return; }
+          const links = await o.receipts.issue({ policy: 'operator', decision: 'allow', would_have: 'allow',
+            mode: 'enforce', keyid: /^[\w-]{43}$/.test(result.target) ? result.target : null,
+            reason: result.halted ? 'halt_applied' : 'halt_lifted',
+            session: result.session_was_open && !result.session_is_open ? 'ended' : result.session_is_open ? 'open' : 'none' });
+          json(res, 200, { ...result, ...links });
+          return;
+        }
+        if (url.pathname === '/catalog' && (req.method === 'GET' || req.method === 'POST')) {
+          await o.refreshFeed?.();
+          const r = await o.catalog.read({ method: req.method, authority: req.headers.host ?? '', path: url.pathname,
+            query: url.search.slice(1), headers: req.headers, body: await readBody(req) });
+          json(res, r.status, r.body);
+          return;
+        }
       }
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/gates')) {
         json(res, 200, {
           gate: gate.domain,
           identity: gate.wellKnownUrl(),
           relay: gate.relayUrl,
+          ...(o.catalog ? { catalog: '/catalog', receipts: '/receipts/{id}.json' } : {}),
           policies: Object.values(policies).map((p) => ({
             slug: p.slug, name: p.name, action: p.action, description: p.description, predicates: p.predicates,
             ...(p.disclosures && p.disclosures.length > 0 ? { disclosures: p.disclosures } : {}),
@@ -90,7 +142,7 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
             session_content: p.sessionContent ?? 'off',
             ...(p.requireDeviceBinding ? { require_device_binding: true } : {}),
             ...(payments[p.slug] ? { payment: true } : {}),
-            challenge: `POST /gates/${p.slug}/challenge`, decide: `POST /gates/${p.slug}/decide`, resource: `/gates/${p.slug}/resource`,
+            challenge: `POST /gates/${p.slug}/challenge`, decide: `POST /gates/${p.slug}/decide`, resource: p.slug === 'catalog' ? '/catalog' : `/gates/${p.slug}/resource`,
             present: `GET /gates/${p.slug}/present`, status: `GET /gates/${p.slug}/status?challenge=<nonce>`,
           })),
         });
@@ -100,7 +152,9 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
       if (m) {
         const policy = policies[m[1] as string];
         if (!policy) { json(res, 404, { error: 'unknown policy' }); return; }
+        if (m[2] === 'decide' || m[2] === 'resource') await o.refreshFeed?.();
         if (m[2] === 'resource') {
+          if (policy.slug === 'catalog') { json(res, 400, { error: 'use /catalog' }); return; }
           const body = await readBody(req);
           const signed: SignedRequest = {
             method: req.method ?? 'GET', authority: req.headers.host ?? gate.domain, path: url.pathname,
@@ -108,14 +162,18 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
           };
           const payment = payments[policy.slug];
           const r = await authorizeRequest(gate, policy, signed, { nonceStore, ...(payment ? { payment } : {}) });
+          const admitted = r.outcome === 'admit';
+          const links = await o.receipts?.issue({ policy: policy.slug, mode: gate.modeOf(policy),
+            decision: admitted ? 'allow' : 'block', would_have: admitted ? r.decision?.would_have ?? 'allow' : 'block',
+            reason: admitted ? r.via : 'resource_refused', keyid: admitted ? r.window?.thumbprint ?? null : null });
           if (r.outcome === 'respond') {
-            const text = JSON.stringify(r.response.body, null, 2);
+            const text = JSON.stringify(isRecord(r.response.body) ? { ...r.response.body, ...links } : r.response.body, null, 2);
             res.writeHead(r.response.status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text), ...r.response.headers });
             res.end(text);
             return;
           }
           // The protected resource itself is the operator's; the reference service reports the admission.
-          const text = JSON.stringify({ admitted: true, via: r.via, scope: r.decision?.scope ?? 'full',
+          const text = JSON.stringify({ ...links, admitted: true, via: r.via, scope: r.decision?.scope ?? 'full',
             window: r.window ? { expires_at: r.window.expires_at } : null, ...(r.windowNotOpened ? { window_not_opened: r.windowNotOpened } : {}),
             ...(r.decision ? { decision: r.decision } : {}) }, null, 2);
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text), ...r.headers });
@@ -158,7 +216,10 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
         if (prior) { json(res, 409, { already_decided: true, decision: prior.decision, reasons: prior.reasons, scope: prior.scope ?? null }); return; }
         const decision = await gate.decide(policy, token, approval ? { approval: { receipt: approval.receipt, action: approval.action } } : {});
         if (decision.link) res.setHeader('link', decision.link);
-        json(res, decision.decision === 'allow' ? 200 : 403, decision);
+        const links = await o.receipts?.issue({ policy: policy.slug, mode: gate.modeOf(policy),
+          decision: decision.decision, would_have: decision.would_have ?? decision.decision,
+          reason: 'presentation_' + decision.decision, keyid: decision.binding?.request_key_thumbprint ?? null });
+        json(res, decision.decision === 'allow' ? 200 : 403, { ...decision, ...links });
         return;
       }
       json(res, 404, { error: 'not found' });

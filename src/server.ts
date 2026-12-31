@@ -26,18 +26,39 @@ import type { GatePolicy } from './types.js';
 import { SessionRegistry } from './sessions.js';
 import { StandingFeedSubscriber, createSharedFeedCursorStore } from './standing-feed.js';
 import { x402FacilitatorVerifier, type PaymentConfig } from './challenge-response.js';
+import { Catalog, catalogPolicy, type WorkRequirement } from './catalog.js';
+import { PublicReceipts } from './public-receipt.js';
+import { eventStream } from './events.js';
+import { parseEd25519PublicJwk } from './http-signature.js';
+import { pathToFileURL } from 'node:url';
 import { createGateService } from './service.js';
 
 export async function main(): Promise<void> {
   const env = readEnv();
+  const webOnly = process.env.GATE_WEB_ONLY === 'true';
+  const monitor = process.env.GATE_WATCH === 'true';
+  if (monitor && !webOnly) throw new Error('Use GATE_MODES for individual presentation policies');
+  const emit = eventStream(process.env);
+  const operator = process.env.GATE_OPERATOR_JWK ? parseEd25519PublicJwk(JSON.parse(process.env.GATE_OPERATOR_JWK)) : null;
+  if (process.env.GATE_OPERATOR_JWK && !operator) throw new Error('Invalid gate operator key');
+  let work: WorkRequirement | undefined;
+  if (process.env.GATE_WORK_RECEIPT) {
+    const verifier = process.env.GATE_WORK_VERIFIER;
+    if (!verifier || !['required', 'approved'].includes(process.env.GATE_WORK_RECEIPT)) throw new Error('Set GATE_WORK_VERIFIER and GATE_WORK_RECEIPT=required or approved');
+    const { verify } = await import(pathToFileURL(path.resolve(verifier)).href);
+    if (typeof verify !== 'function') throw new Error('A work receipt verifier is required');
+    work = { verify, clientApproval: process.env.GATE_WORK_RECEIPT === 'approved' };
+  }
   const { key, created } = loadOrCreateKey(env.dataDir);
   const h = env.hardening;
   const stores = gateStores(env.dataDir, env.stateUrl);
   // Bound-session windows need the standing feed; without one, every request presents afresh.
-  const sessions = new SessionRegistry({ ttlSeconds: h.sessionTtlSeconds, requireFeed: true, maxHeadAgeSeconds: h.feedMaxStalenessSeconds, stateStore: stores.state });
-  const gate = await Gate.create({
+  if (webOnly && h.feedUrl) throw new Error('The standing feed needs presentation trust roots');
+  const sessions = new SessionRegistry({ onHalt: e => emit({ event: 'halt', ...e }), ttlSeconds: h.sessionTtlSeconds, requireFeed: true, maxHeadAgeSeconds: h.feedMaxStalenessSeconds, stateStore: stores.state });
+  const create = webOnly ? Gate.webOnly : Gate.create;
+  const gate = await create({
     sessions,
-    modes: h.modes,
+    modes: monitor ? { catalog: 'monitor' } : h.modes,
     ...(env.admissionLog ? { admissionLog: createFileAdmissionLog(path.join(env.dataDir, 'admissions')) } : {}),
     domain: env.domain,
     key,
@@ -47,29 +68,44 @@ export async function main(): Promise<void> {
     stateStore: stores.state,
     ...(env.rpcUrl !== undefined ? { rpcUrl: env.rpcUrl } : {}),
   });
-  const policies: Record<string, GatePolicy> = Object.fromEntries(
+  const policies: Record<string, GatePolicy> = webOnly ? {} : Object.fromEntries(
     Object.entries(allExamplePolicies(env.examples)).map(([slug, p]) => [slug, hardenPolicy(p, h)]));
+  if (!webOnly) policies.catalog = catalogPolicy;
+  if (h.payments.catalog || gate.modeOf(catalogPolicy) === 'step_up') throw new Error('The catalog supports monitor and enforce only');
   for (const slug of Object.keys(h.payments)) if (!policies[slug]) throw new Error(`GATE_PAYMENT_REQUIREMENTS_JSON names unknown policy ${slug}`);
   const verifyPayment = h.facilitatorUrl ? x402FacilitatorVerifier(h.facilitatorUrl) : undefined;
   const payments: Record<string, PaymentConfig> = Object.fromEntries(Object.entries(h.payments).map(([slug, p]) => [slug, {
     accepts: p.accepts, ...(p.resource ? { resource: p.resource } : {}), ...(verifyPayment ? { verify: verifyPayment } : {}),
   }]));
   let feedStatus = 'no standing feed configured: bound-session windows are off, every request presents afresh';
+  let refreshFeed: (() => Promise<void>) | undefined;
   if (h.feedUrl) {
     const feed = new StandingFeedSubscriber({
       baseUrl: h.feedUrl, jwks: () => gate.presentationKeys(), refreshJwks: () => gate.refreshPresentationKeys(),
       registry: sessions, cursorStore: createSharedFeedCursorStore(stores.state, h.feedUrl),
       maxStalenessSeconds: h.feedMaxStalenessSeconds,
     });
-    feed.start(h.feedPollSeconds, (r) => { if (r.status !== 'fresh') console.warn(`[reference-gate] standing feed ${r.status}: ${r.reason}`); });
+    let last = 0;
+    let pending: Promise<void> | undefined;
+    refreshFeed = async () => {
+      if (Date.now() - last < h.feedPollSeconds * 1000 && !sessions.windowsBlockedBy(gate.nowSeconds())) return;
+      pending ??= feed.poll().then(() => { last = Date.now(); }).finally(() => { pending = undefined; });
+      await pending;
+    };
+    feed.start(h.feedPollSeconds, (r) => { last = Date.now(); if (r.status !== 'fresh') console.warn(`[reference-gate] standing feed ${r.status}: ${r.reason}`); });
     feedStatus = `standing feed ${h.feedUrl} (poll ${h.feedPollSeconds}s, windows suspended past ${h.feedMaxStalenessSeconds}s)`;
   }
 
-  const server = createServer(createGateService({ gate, policies, payments, nonceStore: stores.nonces }));
+  const receipts = new PublicReceipts(gate, stores.state, emit);
+  const catalog = new Catalog({ gate, state: stores.state, nonces: stores.nonces, receipts, webOnly, ...(work ? { work } : {}) });
+  const server = createServer(createGateService({ gate, policies, payments, nonceStore: stores.nonces, operator, receipts, catalog,
+    ...(refreshFeed ? { refreshFeed } : {}),
+    ...(process.env.GATE_SIGNED_DIRECTORY ? { directory: JSON.parse(process.env.GATE_SIGNED_DIRECTORY) } : {}),
+  }));
   server.listen(env.port, () => {
     console.log(`[reference-gate] ${gate.domain} listening on :${env.port}`);
     console.log(`[reference-gate] identity: serve GET ${REQUESTER_WELL_KNOWN_PATH} at ${gate.wellKnownUrl()}${created ? ' (key generated now)' : ''}`);
-    console.log(`[reference-gate] relay: ${gate.relayUrl} (relay verify ${env.relayVerify ? 'on' : 'off'})`);
+    if (!webOnly) console.log(`[reference-gate] relay: ${gate.relayUrl} (relay verify ${env.relayVerify ? 'on' : 'off'})`);
     console.log(`[reference-gate] state: ${stores.where}`);
     console.log(`[reference-gate] ${feedStatus}`);
     for (const p of Object.values(policies)) console.log(`[reference-gate] policy ${p.slug}: ${p.predicates.length} predicates${p.disclosures?.length ? `, ${p.disclosures.length} named disclosure(s)` : ''}, mode ${gate.modeOf(p)}${p.requireDeviceBinding ? ', device binding required' : ''}${p.sessionContent && p.sessionContent !== 'off' ? `, session-content ${p.sessionContent}` : ''}${payments[p.slug] ? ', paid' : ''}`);

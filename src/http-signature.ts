@@ -399,7 +399,7 @@ export function readRequestSignature(req: SignedRequest): { ok: true; params: Re
   };
 }
 
-function digestMatches(req: SignedRequest): RequestSignatureRefusal | null {
+export function digestMatches(req: SignedRequest): RequestSignatureRefusal | null {
   const header = headerValue(req, 'content-digest');
   if (header === undefined) return 'content_digest_missing';
   const dict = parseSfDictionary(header);

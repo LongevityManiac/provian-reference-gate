@@ -277,6 +277,13 @@ export class Gate {
     this.sessions = opts.sessions ?? new SessionRegistry({ stateStore: this.state });
   }
 
+  /** Web Bot Auth alone, with no relay calls or presentation trust roots. */
+  static webOnly(opts: GateOptions): Gate {
+    const gate = new Gate({ ...opts, relayVerify: false, fetchFn: async () => { throw new Error('web-only gate'); } }, []);
+    for (const [name, mode] of Object.entries(opts.modes ?? {})) gate.modes.set(name, mode);
+    return gate;
+  }
+
   /** Build a gate. Fetches Provian's presentation keys once unless `jwks` is given. */
   static async create(opts: GateOptions): Promise<Gate> {
     const jwks = opts.jwks ?? await fetchProvianPresentationKeys((opts.relayUrl ?? DEFAULT_RELAY_URL), opts.fetchFn);
@@ -669,7 +676,7 @@ export class Gate {
     // STEP 4 — the decision. The gate's own state first: a handle or device the standing feed
     // already ended is refused even on a fresh presentation.
     const deviceRef = extensions.device?.bound === true ? extensions.device.device_ref : null;
-    const gateStateReasons = await this.sessions.refusalsFor(extensions.standingHandle, deviceRef, now);
+    const gateStateReasons = await this.sessions.refusalsFor(extensions.standingHandle, deviceRef, now, extensions.requestKeyThumbprint);
     const ctx = {
       gateDomain: this.domain, envelopePresenter: envelope.presenter, mode: evidence.context.mode,
       ...(opts.requestKeyThumbprint !== undefined ? { requestKeyThumbprint: opts.requestKeyThumbprint } : {}),

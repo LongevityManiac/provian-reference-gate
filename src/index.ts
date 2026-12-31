@@ -107,3 +107,8 @@ export { ServiceJournal, observedTurn, newServiceRef } from './service-journal.j
 export { disclosureMessage, type Disclosure, type RuntimeTurn, presenterCommitment, registrationId, attestService, type ServiceRegistration, type ServiceRequirement,
   type ServiceCheckpoint, type ServiceAdmission, type ServiceFacts, type HistoryStatement, type Attested,
   type Assignment, type CustomerResult, type Succession } from './service-proof.js';
+export { Catalog, catalogPolicy, type WorkRequirement, type CatalogOptions } from './catalog.js';
+export { verifyWebBotAuth, directoryKey, DIRECTORY_PATH, DIRECTORY_TYPE } from './web-bot-auth.js';
+export { PublicReceipts, checkReceipt, type PublicDecision } from './public-receipt.js';
+export { eventStream, type GateEvent } from './events.js';
+export { haltCommand, applyCommand } from './operator.js';

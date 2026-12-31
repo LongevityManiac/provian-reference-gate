@@ -235,7 +235,7 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
       // The standing feed may have ended this presenter's handle or device, or posted an adverse event, since the decision.
       const handle = decision.binding?.standing_handle ?? null;
       const deviceRef = decision.binding?.device?.bound === true ? decision.binding.device.device_ref : null;
-      const ended = await gate.sessions.refusalsFor(handle, deviceRef, now);
+      const ended = await gate.sessions.refusalsFor(handle, deviceRef, now, keyid, decidedAt);
       if (ended.length > 0) return refuse(403, ended[0] as string);
       if (await gate.sessions.rerunRequiredFor(handle, decidedAt, now)) return challenge('session_rerun_required');
       const firstResourceUse = await gate.claimResourceReuse(policy, token, decision);
