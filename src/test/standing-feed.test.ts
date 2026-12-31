@@ -307,3 +307,28 @@ test('a different JWS type cannot seed halts, and owner events cannot target dev
   s.feed.append([{ kind: 'owner_halted', handle: H(1), device_ref: D(1) }]);
   assert.equal((await s.sub.poll()).status, 'broken');
 });
+
+test('a cold retry after a missing segment cannot retain a halt absent from the newer snapshot', async () => {
+  const s = setup();
+  s.feed.append([{ kind: 'owner_halted', handle: H(1) }]);
+  s.feed.snapshot(1, [H(1)]);
+  s.feed.files.delete(feedSegmentPath(1));
+  assert.equal((await s.sub.poll()).status, 'stale');
+  assert.equal(await s.cursorStore.load(), null);
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), ['presenter_halted']);
+  s.feed.append([{ kind: 'owner_lifted', handle: H(1) }], { newSegment: true });
+  s.feed.snapshot(2, []);
+  assert.equal((await s.sub.poll()).status, 'fresh');
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW), []);
+  // A replica that fetched the earlier snapshot late cannot reinstate it.
+  await s.registry.apply({ kind: 'owner_halted', handle: H(1), seq: 1 }, NOW + 1);
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW + 2), []);
+});
+
+test('the old handle stays retired when a directory key returns more than a day after rotation', async () => {
+  const s = setup();
+  s.feed.append([{ kind: 'key_rotated', handle: H(1) }]);
+  assert.equal((await s.sub.poll()).status, 'fresh');
+  assert.equal(await s.registry.rotated(H(1), NOW + 90000), true);
+  assert.deepEqual(await s.registry.refusalsFor(H(1), null, NOW + 90000), ['standing_handle_rotated']);
+});

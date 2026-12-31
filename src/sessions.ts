@@ -37,7 +37,7 @@ export interface SessionRegistryOptions {
   /** Windows open only while a standing feed is attached and fresh. Default true. */
   readonly requireFeed?: boolean;
   readonly maxHeadAgeSeconds?: number;
-  /** How long ended handles and revoked device refs are remembered. Default one day. */
+  /** Retention of device revocations and requests to re-evaluate standing. Default one day. */
   readonly memorySeconds?: number;
   /** Share the same store as the gate's decisions. The default is in memory. */
   readonly stateStore?: GateStateStore;
@@ -156,15 +156,21 @@ export class SessionRegistry {
   }
 
   /** An operator cannot clear an owner halt, nor can a later lift revive old windows. */
-  private async setHalt(event: HaltEvent): Promise<boolean> {
+  private async setHalt(event: HaltEvent, notify = true): Promise<boolean> {
     const key = JSON.stringify(['halt', event.source, event.target]);
     const current = await this.store.getSessionRecord(key, 0);
     if (current && current.version >= event.version) return false;
     await this.store.putSessionRecord(key, { version: event.version, forget_after: Number.MAX_SAFE_INTEGER, value: event });
     const saved = await this.store.getSessionRecord(key, 0);
     if (saved?.version !== event.version || !isRecord(saved.value) || saved.value.halted !== event.halted) return false;
-    await this.onHalt?.(event);
+    if (notify) await this.onHalt?.(event);
     return true;
+  }
+
+  /** A cold retry may already have written part of an older snapshot. Retain
+   * the lift sequence so that neither it nor a delayed replica can revive the halt. */
+  async rememberLift(handle: string, seq: number, now: number): Promise<void> {
+    await this.setHalt({ source: 'owner', target: handle, version: seq, halted: false, at: now }, false);
   }
 
   async operatorHalt(target: string, halted: boolean, version: number, now: number): Promise<boolean> {
@@ -191,7 +197,10 @@ export class SessionRegistry {
     }
     const group = event.kind === 'key_rotated' ? 'rotation' : event.kind === 'device_revoked' ? 'revocation' : 'rerun';
     await this.store.putSessionRecord(JSON.stringify([group, ref]), {
-      version: event.seq, forget_after: observedAt + this.memorySeconds, value: observedAt,
+      // A retired handle can never be reused. Its directory key may return
+      // under the new handle long after any previous window has expired.
+      version: event.seq, forget_after: group === 'rotation' ? Number.MAX_SAFE_INTEGER : observedAt + this.memorySeconds,
+      value: observedAt,
     });
   }
 

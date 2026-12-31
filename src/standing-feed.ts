@@ -277,7 +277,12 @@ export class StandingFeedSubscriber {
       }
       const haltFloor = snapshot?.seq ?? cursor?.halts_through ?? 0;
       const apply = async (e: FeedEntry) => {
-        if (e.seq <= haltFloor && (e.kind === 'owner_halted' || e.kind === 'owner_lifted')) return;
+        if (e.seq <= haltFloor && (e.kind === 'owner_halted' || e.kind === 'owner_lifted')) {
+          // A newer snapshot omits lifted handles. Keep their verified lift sequences
+          // to supersede partial or concurrent writes of an older snapshot.
+          if (e.kind === 'owner_lifted') await this.o.registry.rememberLift(e.handle, e.seq, this.now());
+          return;
+        }
         await this.o.registry.apply(e, this.now());
         applied++;
       };
