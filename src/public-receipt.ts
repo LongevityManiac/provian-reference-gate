@@ -13,6 +13,9 @@ export interface PublicDecision {
   reason: string;
   keyid: string | null;
   request_hash?: string;
+  work_digest?: string;
+  hidden_count?: number;
+  client_approved?: boolean;
   limit?: number;
   used?: number;
   session?: string;
@@ -84,7 +87,10 @@ try {
       !await crypto.subtle.verify('Ed25519',key,decode(s),new TextEncoder().encode(h+'.'+b))) throw Error();
   const c = parse(b);
   if(c.gate!==location.host || '/receipts/'+c.id!==location.pathname) throw Error();
-  el('title').textContent = (c.mode==='monitor'?'Monitor · ':'')+(c.decision==='allow'?'Allowed':'Refused');
+  const operation = c.policy==='operator' && c.decision==='allow';
+  el('title').textContent = operation && c.reason==='halt_applied' ? 'Agent halted'
+    : operation && c.reason==='halt_lifted' ? 'Agent halt lifted'
+    : (c.mode==='monitor'?'Monitor · ':'')+(c.decision==='allow'?'Allowed':'Refused');
   el('summary').textContent = c.policy+' · '+new Date(c.at*1000).toUTCString()+(c.limit?' · '+c.used+' of '+c.limit+' reads':'');
   el('claims').textContent = JSON.stringify(c,null,2);
   el('status').textContent = 'Signature verified by your browser';
