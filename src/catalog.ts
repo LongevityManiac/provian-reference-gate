@@ -123,17 +123,30 @@ export class Catalog {
       result = auth.ok ? await this.evaluate(req, auth, statement, ask, forward?.gone) : this.mayBeUnsigned(req) ? { status: 200, reason: 'unsigned' }
         : { status: 401, reason: auth.reason };
     } catch { result = { status: 503, reason: 'verification_unavailable' }; }
-    // Watching lets a failed check through, so ask once more whether this caller is halted.
-    if (monitor && gate.sessions.console && auth.keyid && auth.origin && /_unavailable$/.test(result.reason)) try {
-      if (!webOnly) statement ??= await this.bindings.lookup(auth.origin, auth.keyid).catch(() => null);
-      const prior = (await this.o.state.getSessionRecord('catalog-binding:' + auth.keyid, gate.nowSeconds()))?.value;
-      const halt = await gate.sessions.consoleHalt(auth.keyid, statement?.handle, typeof prior === 'string' ? prior : null);
-      if (halt) result = { status: 403, reason: halt };
-    } catch { haltUnknown = !gate.sessions.console.watch; }
-    const { status, record, ...detail } = result;
-    const allowed = status === 200 || (monitor && result.reason !== CONSOLE_HALTED && !haltUnknown);
-    const answer = allowed ? await ask?.() : undefined;
+    // Watching lets a refused request through, so ask whether the caller it names is halted.
+    const recheck = async (): Promise<void> => {
+      const { console } = gate.sessions;
+      if (!monitor || !console || !auth.keyid || !auth.origin || result.status === 200 || result.reason === CONSOLE_HALTED) return;
+      try {
+        if (!webOnly) statement ??= await this.bindings.lookup(auth.origin, auth.keyid).catch(() => null);
+        const prior = (await this.o.state.getSessionRecord('catalog-binding:' + auth.keyid, gate.nowSeconds()))?.value;
+        const halt = await gate.sessions.consoleHalt(true, auth.keyid, statement?.handle, typeof prior === 'string' ? prior : null);
+        if (halt) result = { status: 403, reason: halt };
+      } catch {
+        if (console.watch) return;
+        haltUnknown = true;
+        result = { status: 503, reason: 'verification_unavailable' };
+      }
+    };
+    const passes = (): boolean => result.status === 200 || (monitor && result.reason !== CONSOLE_HALTED && !haltUnknown);
+    await recheck();
+    const got = passes() ? await ask?.() : undefined;
+    // The halt may have come while the upstream worked.
+    if (got) await recheck();
+    const allowed = passes();
+    const answer = allowed ? got : undefined;
     if (!allowed) void asked?.then(a => a?.body.destroy());
+    const { status, record, ...detail } = result;
     const decision: PublicDecision = {
       ...detail, policy: 'catalog', mode,
       decision: allowed ? 'allow' : 'block',
@@ -142,7 +155,7 @@ export class Catalog {
       ...(record ? { checks: this.policy.predicates } : {}),
       ...(forward ? { route: forward.route } : {}), ...(answer === null ? { upstream: 'unavailable' as const } : {}),
     };
-    const links = await receipts.issue(decision, id);
+    const links = await receipts.issue(decision, id).catch((err: unknown) => { answer?.body.destroy(); throw err; });
     const challenge = !answer && !webOnly && record === false ? await gate.issueChallenge(this.policy) : null;
     const served = answer === null ? 502 : answer?.status ?? (allowed ? 200 : status);
     return { status: served, ...(answer ? { answer } : {}), body: { ...decision, ...links, ...(challenge ? { challenge } : {}),
@@ -173,7 +186,7 @@ export class Catalog {
     const refusal = async (reason: string) => ({
       ...deny(reason), session: await sessions.catalogSessionState(keyid, gate.nowSeconds(), fingerprint),
     });
-    const stop = await sessions.consoleHalt(keyid, statement?.handle, typeof prior?.value === 'string' ? prior.value : null);
+    const stop = await sessions.consoleHalt(mode === 'monitor', keyid, statement?.handle, typeof prior?.value === 'string' ? prior.value : null);
     if (stop) return refusal(stop);
     if (prior && typeof prior.value !== 'string') return deny('standing_binding_invalid');
     // Remember negative standing even if a later request omits its binding. A grant
@@ -268,7 +281,7 @@ export class Catalog {
       // A caller that leaves while it works is charged, or leaving early would be free.
       if (await this.used(mode + ':' + keyid, now) >= limit) return spent;
       const answer = await ask();
-      if (!gone?.aborted && (!answer || answer.status >= 500)) return admitted;
+      if (!gone?.aborted && (!answer || answer.status >= 500)) return await halted() ?? admitted;
     }
     // Standing may have changed while the verifier waited for the relay, Base or the upstream.
     const checkedAt = gate.nowSeconds();

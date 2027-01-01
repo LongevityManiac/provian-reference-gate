@@ -1,7 +1,14 @@
 /** The console protocol, client and rules. Every refusal sits beside the thing it would otherwise allow. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createMemorySeenStore } from '@provian/agent-sdk';
 import { authorizeRequest } from '../challenge-response.js';
@@ -408,6 +415,11 @@ test('a watching gate that cannot read its store does not admit a halted caller'
     failures = Infinity;
     const down = await g.catalog.read(signed());
     assert.deepEqual([down.status, down.body.decision, 'items' in down.body], [503, 'block', false]);
+    // Nor does sending one request twice get past it.
+    const req = signed();
+    await g.catalog.read(req);
+    const again = await g.catalog.read(req);
+    assert.deepEqual([again.status, again.body.reason, 'items' in again.body], [503, 'verification_unavailable', false]);
     failures = 0;
     await g.tell({ halts: [{ target, halted: false }] });
   }
@@ -530,4 +542,172 @@ test('a changed limit keeps the record a caller already presented', async () => 
   // A changed threshold asks again.
   await g.tell({ rules: { record: { min_acts: 26 } } });
   assert.equal((await g.catalog.read(signed())).body.limit, 10);
+});
+
+test('a halted caller cannot pass a watching gate by sending a signed request again', async () => {
+  for (const target of [bot.thumbprint, HANDLE]) {
+    const g = await rig({ watch: true });
+    await g.client.sync();
+    const req = signed();
+    assert.equal((await g.catalog.read(req)).status, 200);
+    const again = await g.catalog.read(req);
+    assert.deepEqual([again.status, again.body.reason], [200, 'signature_nonce_replayed']);
+    await g.tell({ halts: [{ target, halted: true }] });
+    const halted = await g.catalog.read(req);
+    assert.deepEqual([halted.status, halted.body.reason, 'items' in halted.body], [403, 'console_halted', false], target);
+  }
+});
+
+test('one bad halt entry holds back the rules and the lifts, never the other halts', async () => {
+  const [lifted, twice, late] = ['lifted', 'twice', 'late'].map(n => 'caller_' + n.padEnd(16, '_')) as [string, string, string];
+  const good = { target: bot.thumbprint, halted: true, version: 10 };
+  const wallet = { target: '0x' + 'a'.repeat(40), halted: true, version: 10 };
+  const many = Array.from({ length: 1000 }, (_, i) => ({ target: 'x'.repeat(16) + i, halted: true, version: 1 }));
+  const bad: [string, unknown, string[]][] = [
+    ['a wallet address', [wallet, good], [bot.thumbprint]],
+    ['an unknown field', [{ ...good, note: 1 }, { ...good, target: late }], [late]],
+    ['not an entry', [null, 'x', good], [bot.thumbprint]],
+    ['one target twice', [{ target: twice, halted: true, version: 11 }, { target: twice, halted: true, version: 10 }, good], [bot.thumbprint, twice]],
+    ['one target twice, halted and lifted', [{ target: twice, halted: true, version: 10 }, { target: twice, halted: false, version: 11 }], [twice]],
+    ['too many', [...many, good], [bot.thumbprint]],
+    ['no list', {}, []],
+  ];
+  for (const [what, halts, expected] of bad) {
+    const g = await rig({ watch: true });
+    await g.client.sync();
+    await g.tell({ halts: [{ target: lifted, halted: true }] });
+    const before = g.row().halts.get(lifted)!;
+    g.net.tamper = resign(g.app.key, { version: 9, rules: { mode: 'enforce' },
+      halts: Array.isArray(halts) ? [{ ...before, halted: false, version: before.version + 1 }, ...halts] : halts });
+    await g.client.sync();
+    await g.client.sync();
+    for (const t of [lifted, bot.thumbprint, late, twice])
+      assert.equal(await g.sessions.consoleHalt(true, t), [lifted, ...expected].includes(t) ? 'console_halted' : null, `${what}: ${t}`);
+    assert.deepEqual([g.gate.modeOf(catalogPolicy), g.row().seen?.problem, g.row().seen?.version_applied], ['monitor', 'halts_malformed', 2], what);
+  }
+  // Nor does a bad entry pass unseen beside a document already applied.
+  const g = await rig({ watch: true });
+  await g.client.sync();
+  await g.tell({ halts: [{ target: bot.thumbprint, halted: true }] });
+  g.net.tamper = resign(g.app.key, { halts: [...g.row().halts.values(), wallet] });
+  await g.client.sync();
+  await g.client.sync();
+  assert.equal(g.row().seen?.problem, 'halts_malformed');
+});
+
+test('a mode the gate cannot record is tried again and reported, and halts still arrive', async () => {
+  const g = await rig({ watch: true });
+  await g.client.sync();
+  let full = true;
+  (g.gate as unknown as { admissionLog: object }).admissionLog = { append: async () => { if (full) throw new Error('disk full'); } };
+  await g.tell({ rules: { mode: 'enforce', limits: { signed_per_day: 7 } } });
+  assert.equal(g.client.rules.limits.signed_per_day, 7);
+  await g.tell({ rules: { mode: 'enforce' }, halts: [{ target: bot.thumbprint, halted: true }] });
+  const r = await g.catalog.read(signed());
+  assert.deepEqual([r.status, r.body.mode, r.body.reason], [403, 'monitor', 'console_halted']);
+  await g.client.sync();
+  assert.deepEqual([g.row().seen?.mode, g.row().seen?.problem, g.row().seen?.version_applied], ['watch', 'mode_change_failed', 3]);
+  // A restart does not begin in a looser mode than the store holds.
+  const restarted = await rig({ watch: true, app: g.app, state: g.state, key: g.key, code: null });
+  (restarted.gate as unknown as { admissionLog: object }).admissionLog = { append: async () => { throw new Error('disk full'); } };
+  await assert.rejects(restarted.client.start(), /admission log/);
+  full = false;
+  await g.client.sync();
+  assert.equal(g.gate.modeOf(catalogPolicy), 'enforce');
+  await g.client.sync();
+  assert.deepEqual([g.row().seen?.mode, g.row().seen?.problem], ['enforce', undefined]);
+});
+
+test('GATE_CONSOLE_HALTS=watch changes nothing while the gate enforces', async () => {
+  for (const haltsWatch of [false, true]) {
+    const g = await rig({ haltsWatch });
+    await g.client.sync();
+    // The handle this key had before a rotation is halted. The new one is not.
+    const old = 'standing_old_handle_000';
+    const t = Math.floor(Date.now() / 1000);
+    await g.state.putSessionRecord('catalog-binding:' + bot.thumbprint, { version: 1, forget_after: Number.MAX_SAFE_INTEGER, value: old });
+    await g.sessions.apply({ kind: 'key_rotated', handle: old, seq: 1 }, t);
+    await g.tell({ halts: [{ target: old, halted: true }] });
+    const r = await g.catalog.read(signed());
+    assert.deepEqual([r.status, r.body.reason], [403, 'console_halted'], String(haltsWatch));
+  }
+});
+
+test('a disconnect during an enrolment stands, and the code is spent', async () => {
+  for (const during of ['answer', 'write', 'never']) {
+    const app = new ExampleConsole();
+    const first = await rig({ app, watch: true });
+    await first.client.sync();
+    const { fetchFn } = wire(app);
+    let calls = 0;
+    let writes = 0;
+    const state = { ...first.state, putSessionRecord: async (...args: Parameters<typeof first.state.putSessionRecord>) => {
+      if (during === 'write' && args[0] === 'console' && !writes++) assert.equal(await disconnectConsole(first.state), true);
+      return first.state.putSessionRecord(...args);
+    } };
+    const g = await rig({ app, watch: true, state, key: first.key, fetchFn: (async (url: string, init: RequestInit) => {
+      const answer = await fetchFn(url, init);
+      if (url.endsWith('/enrol') && !calls++) {
+        if (during === 'answer') assert.equal(await disconnectConsole(first.state), true);
+        // Another replica's write is no disconnect.
+        else if (during === 'never') await first.tell({ rules: { limits: { signed_per_day: 3 } } });
+      }
+      return answer;
+    }) as typeof fetch });
+    const status = async () => ((await first.state.getSessionRecord('console', 0))!.value as { status: string }).status;
+    await g.client.sync();
+    await g.client.sync();
+    assert.equal(calls, 1, during);
+    assert.equal(await status(), during === 'never' ? 'active' : 'disconnected', during);
+    const { codes_sha256: codes } = (await first.state.getSessionRecord('console', 0))!.value as { codes_sha256: string[] };
+    assert.equal(codes.length, 2);
+  }
+});
+
+test('events still queued are sent before the gate stops, within a limit', async () => {
+  const g = await rig({ watch: true });
+  await g.client.sync();
+  g.net.state = 'down';
+  await g.catalog.read(signed());
+  await g.client.sync();
+  g.net.state = 'up';
+  assert.equal(await g.client.drain(1000), true);
+  assert.equal(g.row().events.size, 1);
+  g.net.state = 'hang';
+  await g.catalog.read(signed());
+  const started = Date.now();
+  const open = setInterval(() => undefined, 1000);
+  assert.equal(await g.client.drain(200), false);
+  clearInterval(open);
+  assert.ok(Date.now() - started < 1000);
+});
+
+test('the server sends its queued events when it is told to stop', async () => {
+  const app = new ExampleConsole();
+  const at = createServer((req, res) => void app.handle(req, res));
+  await new Promise<void>(r => at.listen(0, '127.0.0.1', r));
+  const free = createServer();
+  await new Promise<void>(r => free.listen(0, '127.0.0.1', r));
+  const { port } = free.address() as AddressInfo;
+  await new Promise(r => free.close(r));
+  const dir = mkdtempSync(path.join(tmpdir(), 'gate-stop-'));
+  const gate = spawn(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url))], { stdio: 'ignore', env: {
+    PATH: process.env.PATH, GATE_DOMAIN: DOMAIN, GATE_WEB_ONLY: 'true', GATE_WATCH: 'true', GATE_DATA_DIR: dir, PORT: String(port),
+    GATE_CONSOLE_URL: `http://127.0.0.1:${(at.address() as AddressInfo).port}`, GATE_CONSOLE_CODE: app.newCode() } });
+  try {
+    const row = () => [...app.gates.values()][0];
+    while (!row()?.seen && gate.exitCode === null) await sleep(20);
+    let status = 0;
+    while (!status && gate.exitCode === null) status = await fetch(`http://127.0.0.1:${port}/catalog`, { headers: { connection: 'close' } }).then(r => r.status, () => sleep(20, 0));
+    assert.ok(status);
+    assert.equal(row()!.events.size, 0, 'the event is still queued');
+    gate.kill('SIGTERM');
+    assert.deepEqual(await once(gate, 'exit'), [0, null]);
+    assert.equal(row()!.events.size, 1);
+  } finally {
+    gate.kill('SIGKILL');
+    at.closeAllConnections();
+    at.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

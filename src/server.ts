@@ -22,6 +22,7 @@ import { REQUESTER_WELL_KNOWN_PATH } from '@provian/agent-sdk';
 import { Gate } from './gate.js';
 import { createFileAdmissionLog } from './admission.js';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { allExamplePolicies } from './examples/index.js';
 import { gateStores, hardenPolicy, loadOrCreateKey, readEnv } from './config.js';
 import type { GatePolicy } from './types.js';
@@ -130,6 +131,12 @@ export async function main(): Promise<void> {
     ...(refreshFeed || gateConsole ? { refreshFeed: async () => { await Promise.all([refreshFeed?.(), gateConsole?.refresh()]); } } : {}),
     ...(process.env.GATE_SIGNED_DIRECTORY ? { directory: JSON.parse(process.env.GATE_SIGNED_DIRECTORY) } : {}),
   }));
+  // Events for the console wait in memory. Let requests under way finish, then send what is queued: five seconds in all.
+  if (gateConsole) process.once('SIGTERM', () => void (async () => {
+    await Promise.race([new Promise(done => server.close(done)), sleep(2000)]);
+    if (!await gateConsole.drain(3000)) console.warn('[reference-gate] console: stopped before every event was sent');
+    process.exit(0);
+  })());
   server.listen(env.port, () => {
     console.log(`[reference-gate] ${gate.domain} listening on :${env.port}`);
     console.log(`[reference-gate] identity: serve GET ${REQUESTER_WELL_KNOWN_PATH} at ${gate.wellKnownUrl()}${created ? ' (key generated now)' : ''}`);

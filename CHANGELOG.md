@@ -9,6 +9,8 @@
 - **Rules.** `GATE_RULES` changes the daily limits, the record a caller needs, and who is blocked or
   allowed.
 - Halt events name their gate.
+- With a console connected, `SIGTERM` lets requests finish and sends the queued events before the gate
+  stops, within five seconds.
 - A local halt on a wallet address, or on a device reference the gate has seen, is refused with 403. It
   was accepted before and stopped nobody.
 

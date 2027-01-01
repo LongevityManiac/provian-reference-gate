@@ -200,9 +200,9 @@ export class SessionRegistry {
     return why;
   }
 
-  /** The console halt on any of these, unless it is only to be recorded while watching. */
-  async consoleHalt(...targets: readonly (string | null | undefined)[]): Promise<string | null> {
-    if (!this.console || this.console.watch) return null;
+  /** The console halt on any of these. `watching`: the gate only watches here, so a local opt-out counts. */
+  async consoleHalt(watching: boolean, ...targets: readonly (string | null | undefined)[]): Promise<string | null> {
+    if (!this.console || (watching && this.console.watch)) return null;
     for (const target of targets) if (target && await this.haltReason('console', target)) return CONSOLE_HALTED;
     return null;
   }

@@ -80,7 +80,7 @@ function agentOrigin(header: string, label: string): URL | null {
   return new URL(DIRECTORY_PATH, url);
 }
 
-/** A refusal names the key only when its signature verified and the gate's own store then failed. */
+/** A refusal names the key only when its signature verified: a request sent again, or a failed store. */
 export type BotAuth = { ok: false; reason: string; keyid?: string; origin?: string } |
   { ok: true; keyid: string; origin: string; key: Ed25519PublicJwk; request_hash: string };
 
@@ -99,7 +99,7 @@ export async function verifyWebBotAuth(req: SignedRequest, nonces: PresentationS
   const target = covered.includes('@target-uri');
   if (!base || !covered.includes('signature-agent') || !(target || covered.includes('@authority')) ||
       (header('provian-presentation') && !covered.includes('provian-presentation')) ||
-      ((req.method !== 'GET' || (req.path === '/catalog' && req.query === 'limit=100') || req.body?.length || header('provian-presentation')) &&
+      ((!['GET', 'HEAD'].includes(req.method) || (req.path === '/catalog' && req.query === 'limit=100') || req.body?.length || header('provian-presentation')) &&
         (!covered.includes('@method') || !(target || (covered.includes('@path') && (!req.query || covered.includes('@query')))))) ||
       ((req.body?.length || covered.includes('content-digest')) && (!covered.includes('content-digest') || digestMatches(req)))) {
     return { ok: false, reason: 'signature_coverage_invalid' };
@@ -114,7 +114,7 @@ export async function verifyWebBotAuth(req: SignedRequest, nonces: PresentationS
     signer = { keyid: s.kid, origin: url.origin };
     const hash = sha256Hex(base);
     if (!await nonces.claim('rsig:' + s.kid + ':' + (s.nonce ?? hash), s.expires, clock()))
-      return { ok: false, reason: 'signature_nonce_replayed' };
+      return { ok: false, reason: 'signature_nonce_replayed', ...signer };
     return { ok: true, keyid: s.kid, origin: url.origin, key, request_hash: hash };
   } catch { return { ok: false, reason: 'signature_verification_unavailable', ...signer }; }
 }

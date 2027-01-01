@@ -8,7 +8,9 @@ import { pipeline } from 'node:stream/promises';
 import { positiveInt } from './config.js';
 
 const HOP_BY_HOP = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
-const CALLER_ONLY = ['host', 'expect', 'content-length', 'content-digest', 'signature', 'signature-input', 'signature-agent', 'authorization', 'cookie'];
+const CALLER_ONLY = ['host', 'expect', 'content-length', 'content-digest', 'signature', 'signature-input', 'signature-agent', 'authorization', 'cookie',
+  // Claims about the caller, the path or the method that a service may trust from a proxy. The gate checked none of them.
+  'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'x-real-ip', 'x-original-url', 'x-rewrite-url', 'x-http-method-override'];
 const GATE_PATHS = ['catalog', 'gates', 'operator', 'receipts', 'work', '.well-known'];
 /** Carries the receipt id, to the upstream and back to the caller. */
 export const DECISION_HEADER = 'provian-gate-decision';

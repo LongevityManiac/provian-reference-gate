@@ -179,7 +179,7 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
   /** Monitor: admit a request enforcement would have challenged, with its would-have decision logged.
    *  A console halt on the key it names still stops it. */
   const monitorAdmit = async (reason: string, requestKeyThumbprint: string | null): Promise<RequestAuthorization> => {
-    const halt = await gate.sessions.consoleHalt(requestKeyThumbprint);
+    const halt = await gate.sessions.consoleHalt(true, requestKeyThumbprint);
     if (halt) return refuse(403, halt);
     const decision = await gate.decideWithoutPresentation(policy, { via: 'monitor', reason, requestKeyThumbprint });
     return paid({ outcome: 'admit', via: 'monitor', decision, window: null, headers: { link: EARN_RECORD_LINK } });
@@ -215,7 +215,7 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
     // A console halt stands before the presentation is read: what a caller sends cannot lift it.
     if (gate.sessions.console) {
       const known = await gate.sessions.find(keyid, policy.slug, now, policyFingerprint);
-      if (await gate.sessions.consoleHalt(keyid) || (!known.ok && known.reason === CONSOLE_HALTED)) return refuse(403, CONSOLE_HALTED);
+      if (await gate.sessions.consoleHalt(mode === 'monitor', keyid) || (!known.ok && known.reason === CONSOLE_HALTED)) return refuse(403, CONSOLE_HALTED);
     }
     // The signature verified under the presented key, whose thumbprint is the keyid. A token this gate
     // already decided (its app delivered it to the challenge's return address, or it was sent here

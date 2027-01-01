@@ -50,8 +50,9 @@ receipt. Turn refusals on from the console:
 curl 127.0.0.1:8099/admin/<gate_id> -d '{"rules":{"mode":"enforce"}}'
 ```
 
-A halt from the console blocks even while the gate only watches. If the console is down, the last rules
-and halts stay. `npm run --silent control -- disconnect` drops them.
+A halt from the console blocks even while the gate only watches. Operator and owner halts are only
+recorded then. If the console is down, the last rules and halts stay.
+`npm run --silent control -- disconnect` drops them.
 
 ## Presentation policies
 

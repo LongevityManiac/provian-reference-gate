@@ -115,7 +115,8 @@ export function verifyDocument(jws: string, consoleKey: ConsoleJwk, gateId: stri
   return typeof read === 'string' ? read : read.problem ?? read.doc;
 }
 
-/** As `verifyDocument`, but a document whose only fault is its rules still yields its halts. */
+/** As `verifyDocument`, but a document whose only fault is its rules or its halts still yields the halts
+ *  that are well formed. A list at fault yields no lifts, and its newest entries when it is too long. */
 export function readDocument(jws: string, consoleKey: ConsoleJwk, gateId: string, sentNonce: string): { doc: ConsoleDocument; problem?: string } | string {
   const verdict = verifyProvianJws(jws, [consoleKey], CONSOLE_TYP.document);
   if (!verdict.ok) return verdict.reason;
@@ -125,12 +126,14 @@ export function readDocument(jws: string, consoleKey: ConsoleJwk, gateId: string
   if (m.v !== 1 || !only(m, ['v', 'gate_id', 'nonce', 'version', 'issued_at', 'rules', 'halts', 'next_jwk', 'end'])) return 'document_malformed';
   if (!count(m.version) || m.version < 1 || !count(m.issued_at) || (m.end !== undefined && m.end !== true) ||
       (m.next_jwk !== undefined && !parseJwk(m.next_jwk))) return 'document_malformed';
-  const problem = parseRules(m.rules) ? null : 'rules_malformed';
-  const halts: unknown = m.halts;
-  if (!Array.isArray(halts) || halts.length > MAX_TARGETS || new Set(halts.map(h => isRecord(h) ? h.target : h)).size !== halts.length ||
-      !halts.every(h => only(h, ['target', 'halted', 'version']) && isTarget(h.target) && typeof h.halted === 'boolean' && count(h.version)))
-    return problem ?? 'halts_malformed';
-  return { doc: m as unknown as ConsoleDocument, ...(problem ? { problem } : {}) };
+  const doc = m as unknown as ConsoleDocument;
+  const sent: unknown[] = Array.isArray(m.halts) ? m.halts : [];
+  const good = sent.filter((h): h is ConsoleHalt => only(h, ['target', 'halted', 'version']) && isTarget(h.target) &&
+    typeof h.halted === 'boolean' && count(h.version));
+  const whole = Array.isArray(m.halts) && good.length === sent.length && sent.length <= MAX_TARGETS && new Set(good.map(h => h.target)).size === sent.length;
+  const problem = !parseRules(m.rules) ? 'rules_malformed' : whole ? null : 'halts_malformed';
+  const newest = new Map(good.filter(h => h.halted).sort((a, b) => a.version - b.version).map(h => [h.target, h]));
+  return { doc: whole ? doc : { ...doc, halts: [...newest.values()].slice(-MAX_TARGETS) }, ...(problem ? { problem } : {}) };
 }
 
 /** A halt or lift as evidence, whichever source ordered it. */

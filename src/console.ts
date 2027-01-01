@@ -89,13 +89,15 @@ export class GateConsole {
   private readonly queue: string[] = [];
   private dropped = 0;
   private problem: string | undefined;
+  /** Why the gate is not yet in the mode the rules ask for, or empty. */
+  private modeFailed = '';
   private noted = '';
   private codeRefused = false;
   /** When a round last started or ended. */
   private last = 0;
   private catchUp: Promise<void> | null = null;
   private cycle: Promise<void> | null = null;
-  private flushing = false;
+  private flushing: Promise<void> | null = null;
   private stopped = false;
   private flushAfter = 0;
   private timers: { poll?: NodeJS.Timeout; flush?: NodeJS.Timeout } = {};
@@ -108,12 +110,26 @@ export class GateConsole {
   /** Apply what the store holds before the first request, then start talking to the console. */
   async start(): Promise<void> {
     await this.load();
+    // Begin in the stored mode or not at all: the local one may be looser.
+    if (this.modeFailed) throw new Error(this.modeFailed);
     const loop = (): void => {
       void this.sync().finally(() => { if (!this.stopped) this.timers.poll = setTimeout(loop, this.pollMs).unref(); });
     };
     loop();
   }
   stop(): void { this.stopped = true; clearTimeout(this.timers.poll); clearTimeout(this.timers.flush); }
+
+  /** Send what is queued before the process ends. False when some is left after `ms`. */
+  async drain(ms: number): Promise<boolean> {
+    this.stop();
+    const send = async (): Promise<boolean> => {
+      await this.flushing;
+      this.flushAfter = 0;
+      await this.flush();
+      return !this.queue.length;
+    };
+    return Promise.race([send(), sleep(ms, false, { ref: false })]);
+  }
 
   /** A host may freeze timers between requests. Catch up, waiting one second at most. While the timers
    *  run, a request never waits, however slow the console is. */
@@ -162,10 +178,12 @@ export class GateConsole {
     const mine = held && held.value.status !== 'disconnected' ? held.value : null;
     gate.sessions.console = { epoch: held?.value.epoch ?? 0, watch: this.o.haltsWatch === true };
     const rules = mine ? tighten(floor, mine.rules) : floor;
-    const mode = rules.mode === 'watch' ? 'monitor' : 'enforce';
-    if (gate.modeOf(catalogPolicy) !== mode) await gate.setMode('catalog', mode, `console document ${mine?.version ?? 'none'}`);
     this.rules = rules;
     this.held = held;
+    // A mode the admission log cannot take is tried again every round. Halts must not wait for it.
+    const mode = rules.mode === 'watch' ? 'monitor' : 'enforce';
+    this.modeFailed = gate.modeOf(catalogPolicy) === mode ? '' : await gate.setMode('catalog', mode, `console document ${mine?.version ?? 'none'}`)
+      .then(() => '', (err: unknown) => `the mode stays as it was: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   private async round(): Promise<void> {
@@ -207,25 +225,35 @@ export class GateConsole {
     }
     const answer = verifyEnrolled(body, nonce);
     if (!answer) { this.note('the enrolment answer does not verify'); return; }
-    // Rules and halts from before stay until the new console replaces them.
-    const before = this.held?.value;
-    await writeEnrolment(state, this.held?.version ?? 0, {
-      status: 'active', epoch: before?.epoch ?? 0, codes_sha256: [...before?.codes_sha256 ?? [], sha256Hex(code)], gate_id: answer.gate_id, console_jwk: answer.console_jwk,
-      poll_seconds: answer.poll_seconds ?? 15, version: 0, content_sha256: '', rules: before?.rules ?? {},
-    });
+    const epoch = this.held?.value.epoch ?? 0;
+    const used = sha256Hex(code);
+    for (;;) {
+      const held = await readEnrolment(state);
+      const before = held?.value;
+      if (before?.codes_sha256.includes(used)) break;
+      const codes_sha256 = [...before?.codes_sha256 ?? [], used];
+      // A disconnect that came meanwhile stands, and the code is spent. Otherwise rules and halts from
+      // before stay until the new console replaces them.
+      if (await writeEnrolment(state, held?.version ?? 0, before && before.epoch !== epoch ? { ...before, codes_sha256 } : {
+        status: 'active', epoch, codes_sha256, gate_id: answer.gate_id, console_jwk: answer.console_jwk,
+        poll_seconds: answer.poll_seconds ?? 15, version: 0, content_sha256: '', rules: before?.rules ?? {},
+      })) break;
+    }
     await this.load();
-    this.note('');
+    this.note(this.modeFailed);
+    if (this.held?.value.status !== 'active') return;
     console.log(`[reference-gate] console: enrolled at ${this.url} as ${this.held?.value.gate_id}, console key ${this.held?.value.console_jwk.x}`);
   }
 
   private async fetchDocument(): Promise<void> {
     const { gate, state, floor, routes } = this.o;
     const { version: previous, value: held } = this.held!;
+    const problem = this.problem ?? (this.modeFailed ? 'mode_change_failed' : undefined);
     const nonce = randomBytes(24).toString('base64url');
     const message: SyncRequest = {
       v: 1, gate_id: held.gate_id, nonce, at: gate.nowSeconds(), console_kid: held.console_jwk.kid, version_applied: held.version,
-      gate_version: GATE_VERSION, mode: this.rules.mode ?? 'enforce', floor, routes: [...routes],
-      halts: this.o.haltsWatch ? 'watch' : 'enforce', dropped_events: this.dropped, ...(this.problem ? { problem: this.problem } : {}),
+      gate_version: GATE_VERSION, mode: gate.modeOf(catalogPolicy) === 'monitor' ? 'watch' : 'enforce', floor, routes: [...routes],
+      halts: this.o.haltsWatch ? 'watch' : 'enforce', dropped_events: this.dropped, ...(problem ? { problem } : {}),
     };
     const { status, body } = await this.post('/sync', CONSOLE_TYP.sync, message);
     if (status !== 200) { this.note(`sync refused (${status}): ${body.slice(0, 200)}`); return; }
@@ -235,7 +263,7 @@ export class GateConsole {
     const { doc } = read;
     const content = sha256Tagged({ rules: doc.rules, halts: doc.halts });
     if (doc.version < held.version) return refuse('older_version');
-    if (doc.version === held.version && content !== held.content_sha256) return refuse(read.problem ?? 'version_reused');
+    if (doc.version === held.version && (read.problem || content !== held.content_sha256)) return refuse(read.problem ?? 'version_reused');
     if (doc.version > held.version) {
       const named = (r: GateRules): string[] => [...r.blocked ?? [], ...r.allowed ?? []];
       const before = named(held.rules);
@@ -246,30 +274,31 @@ export class GateConsole {
       if (why ?? halts) return refuse((why ?? halts)!);
     }
     this.problem = undefined;
-    this.note('');
-    if (doc.version === held.version && !doc.next_jwk && !doc.end) return;
-    await writeEnrolment(state, previous, { ...held, version: doc.version, content_sha256: content, rules: doc.rules,
-      ...(doc.next_jwk ? { console_jwk: doc.next_jwk } : {}), ...(doc.end ? { status: 'ended' } : {}) });
-    await this.load();
+    if (doc.version !== held.version || doc.next_jwk || doc.end) {
+      await writeEnrolment(state, previous, { ...held, version: doc.version, content_sha256: content, rules: doc.rules,
+        ...(doc.next_jwk ? { console_jwk: doc.next_jwk } : {}), ...(doc.end ? { status: 'ended' } : {}) });
+      await this.load();
+    }
+    this.note(this.modeFailed);
   }
 
   private async flush(): Promise<void> {
     if (this.flushing || Date.now() < this.flushAfter) return;
-    this.flushing = true;
-    try {
-      while (this.queue.length && this.held?.value.status === 'active') {
-        const events = this.queue.splice(0, MAX_EVENTS);
-        const message: EventBatch = { v: 1, gate_id: this.held.value.gate_id, at: this.o.gate.nowSeconds(), events };
-        const status = await this.post('/events', CONSOLE_TYP.events, message).then(r => r.status, () => 0);
-        // A batch the console calls malformed would be refused forever.
-        if (status === 400 || status === 413) this.dropped += events.length;
-        else if (status < 200 || status > 299) {
-          this.queue.unshift(...events);
-          this.trim();
-          this.flushAfter = Date.now() + this.pollMs / 2;
-          return;
-        }
+    await (this.flushing = this.send().finally(() => { this.flushing = null; }));
+  }
+  private async send(): Promise<void> {
+    while (this.queue.length && this.held?.value.status === 'active') {
+      const events = this.queue.splice(0, MAX_EVENTS);
+      const message: EventBatch = { v: 1, gate_id: this.held.value.gate_id, at: this.o.gate.nowSeconds(), events };
+      const status = await this.post('/events', CONSOLE_TYP.events, message).then(r => r.status, () => 0);
+      // A batch the console calls malformed would be refused forever.
+      if (status === 400 || status === 413) this.dropped += events.length;
+      else if (status < 200 || status > 299) {
+        this.queue.unshift(...events);
+        this.trim();
+        this.flushAfter = Date.now() + this.pollMs / 2;
+        return;
       }
-    } finally { this.flushing = false; }
+    }
   }
 }

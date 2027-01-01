@@ -73,6 +73,9 @@ A gate started in watch mode can be raised to enforce by the console and brought
 in enforce mode stays there. The rules cover `/catalog` and the [upstream](#put-the-gate-in-front-of-your-own-service),
 which share one daily count. Other presentation policies keep their own settings.
 
+A record counts for the mode and the `record` rule it was presented under. Change either one, or start or
+stop using a console or `GATE_RULES`, and callers present again to get the higher limit that day.
+
 An unknown field refuses the rules. The gate keeps the last good ones and reports the problem. New halts
 in the same document [still apply](#halts).
 
@@ -83,18 +86,24 @@ is 16 to 128 characters of `A-Z a-z 0-9 _ -`. Wallet addresses are refused. So i
 that has been presented to this gate. One it has never seen looks exactly like a handle, so it is
 accepted and matches nobody. A target accepted once stays accepted, so that it can be lifted.
 
+A gate with `GATE_WEB_ONLY=true` never learns handles. There a handle matches nobody, and the gate cannot
+report it. Use the thumbprint.
+
 ## Halts
 
 A halt stops a caller until an explicit lift.
 
 - A console halt blocks **even while the gate is only watching**, because someone ordered it. Set
-  `GATE_CONSOLE_HALTS=watch` on the gate to only record it.
-- A halt names a signing caller. While the gate only watches, a caller that stops signing is unsigned and
-  is let through like any other. Enforce with signatures required to keep it out.
+  `GATE_CONSOLE_HALTS=watch` on the gate to only record it. That changes nothing while the gate enforces.
+- **Operator and owner halts do not block while the gate only watches.** They are recorded, as without a
+  console. Enforce, or send the halt from the console.
+- A halt names a signing caller. While the gate only watches, a caller that stops signing, or whose
+  signature does not verify, is let through like any other. Enforce with signatures required to keep it out.
 - Console, operator and owner halts are separate. Lifting one leaves the others.
 - Leaving a halt out of a document does not lift it. Send `"halted": false`.
-- A halt does not wait for a correction. When a newer document is refused only for its rules or for one
-  of its halts, its other halts apply at once. Its lifts and rules do not, and `version_applied` stays.
+- A halt does not wait for a correction. When a newer document is refused only for its rules or its
+  halts, each well-formed entry with `"halted": true` still applies at once. Of more than 1,000, the newest
+  do. The lifts and rules do not, and `version_applied` stays.
 - A watching gate that cannot read its store lets callers through as before, except a signed caller
   whose halt it cannot check. That caller gets `503`.
 - A lift never reopens a session that the halt ended.
@@ -107,8 +116,11 @@ A halt stops a caller until an explicit lift.
 | The console is down or unreachable | Keeps the last verified rules and halts, also after a restart |
 | A document does not verify, is older, or reuses a version | Keeps the last good one and reports `problem` |
 | Only the rules or a halt in a document are refused | The same, but applies its other halts |
+| The admission log cannot take a change of mode | Stays in its mode, applies the other rules and the halts, reports `mode_change_failed` and tries again at every poll. At start it exits instead |
 | The console ends the enrolment | Keeps the last rules and halts, and says so in its log |
 | The events queue passes 10,000 | Drops the oldest and reports the count |
+| The gate is told to stop with `SIGTERM` | Finishes requests and sends queued events, for five seconds at most |
+| The gate crashes or is killed | Loses the events still queued, and no count shows it. The queue is in memory. The receipts stay in the gate's store |
 
 Decisions never wait for the console, and a console that is slow to take events does not delay halts. On
 a host that freezes timers between requests, the gate syncs when a request arrives after two missed
@@ -164,7 +176,7 @@ The gate sends this at start and at every poll. It is also the heartbeat.
 
 `mode` is in effect now and `floor` is the local rules. `halts` is `watch` when the gate opted out.
 `dropped_events` counts since the process started. `problem` is present only when the last document was
-refused. Answer with a document, signed by the key named in `console_kid`:
+refused or its mode is not in effect yet. Answer with a document, signed by the key named in `console_kid`:
 
 ```json
 { "v": 1, "gate_id": "…", "nonce": "…", "version": 4, "issued_at": 1800000000, "rules": {}, "halts": [{ "target": "…", "halted": true, "version": 1800000000000 }] }
@@ -188,6 +200,7 @@ refused. Answer with a document, signed by the key named in `console_kid`:
 | `document_malformed`, `rules_malformed`, `halts_malformed` | An unknown field or a value out of range |
 | `halt_version_reused` | A halt changed without a higher `version` |
 | `target_is_a_device` | A target is a device reference |
+| `mode_change_failed` | The document is applied except for its `mode`, which the gate could not record |
 
 ### Events
 
@@ -284,6 +297,9 @@ read from `https://internal.example/v1/items?x=1`. Other methods get `405`.
   stops one.
 - The caller's `Signature*`, `Authorization`, `Cookie` and `Provian-*` headers are not forwarded.
   `Set-Cookie` is not returned.
+- Nor are `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`,
+  `X-Original-URL`, `X-Rewrite-URL` and `X-HTTP-Method-Override`, because any caller can write them. This
+  includes the ones your own proxy adds in front of the gate. The service sees the gate's address.
 - `Provian-Gate-Decision` carries the receipt id, to the service and back to the caller. The receipt is
   at `/receipts/<id>`.
 - The gate follows no redirects. It returns them with the location mapped to its own path. A location
@@ -291,7 +307,10 @@ read from `https://internal.example/v1/items?x=1`. Other methods get `405`.
 - If the service cannot be reached, is too slow or switches protocols, the caller gets `502`. Neither
   that nor a `5xx` from the service uses up a read.
 - A caller that leaves stops the request to the service, and the read counts.
-- Path segments that climb, such as `..`, `%2e%2e` and `..;`, get `400`. Headers spelled with `_` count as
+- No path leaves the service's base path. A plain `..` or `%2e%2e` is resolved first, so `/api/a/../b` is
+  `/api/b`, and one that leaves `/api/` is another path of the gate, usually `404`. A hidden one, such as
+  `..%2f` or `..;`, gets `400`. One encoded twice, such as `%252e%252e`, is forwarded as it is, so the
+  service must not decode twice. Headers spelled with `_` count as
   their `-` form and are dropped with it.
 - An answer that passes a limit midway is cut off, never ended normally.
 - For the higher limit, get a challenge from `POST /gates/catalog/challenge` and send the presentation in
