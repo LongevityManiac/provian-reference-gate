@@ -82,9 +82,9 @@ This repository is one standalone service and one library, both walking the comp
 
 1. **Identity** — the gate's Ed25519 key, published at `https://<your-domain>/.well-known/provian-requester.json`.
 2. **Challenge** — a signed `provian-challenge-v1` envelope naming the gate's questions (predicates) and a return address on the gate's own domain, handed out as a `https://provian.ai/present#c=…` link a phone camera opens.
-3. **Present** — the presenter burns PVT and the relay hands it a co-signed token. In the standard return, the presenter's app, SDK, CLI or MCP posts the token to the challenge's return address (`/gates/<policy>/decide`) and shows the gate's answer. An agent using the signed resource (`/gates/<policy>/resource`) sends the same token inside a request signed by the request key the presentation committed: when the token already reached the return address, the resource reuses that decision for that key instead of deciding again — one presentation, decided once.
-4. **Verify** — the stateless relay verify and a local verify against Provian's published keys (and Base, for a PE fact), both required; each presentation accepted **once**.
-5. **Decide** — every predicate true, the gate's own rule over Standing (always present, never redactable), the addressed presenter. Unknown or failed is **blocked**, not warned. Every decision is written as a **report**.
+3. **Present** — the presenter burns PVT and the relay hands it a co-signed token. In the standard return, the token goes to the challenge's return address (`/gates/<policy>/decide`). The presenter sees the gate's answer. An agent using the signed resource (`/gates/<policy>/resource`) sends the same token inside a request signed by the request key the presentation committed: when the token already reached the return address, the resource reuses that decision for that key instead of deciding again — one presentation, decided once.
+4. **Verify** — the stateless relay verify and a local verify against Provian's published keys (and Base, for a PE fact), both required by default. The gate accepts each presentation **once**.
+5. **Decide** — every predicate true, the gate's own rule over Standing (always present, never redactable), the addressed presenter. By default, the gate **blocks** an unknown or failed check. Every decision is written as a **report**.
 
 Everything is in [`src/gate.ts`](src/gate.ts), written to be read as a protocol walkthrough: the
 challenge shape, the verify call, the key check and the predicate evaluation are visible in the
@@ -186,8 +186,7 @@ BLOCK
   Fewer than 10 active days in the last 90 (asked: continuity.active_days_90d gte 10).
   Fewer than 25 acts in the last 90 days witnessed by something other than the actor (asked: work.witnessed_90d gte 25).
   Fewer than 3 independent parties built on its output (asked: consumption.independent_parties gte 3).
-  No human beneficiary is linked (asked: accountability.human_beneficiary eq 1).
-  Nothing says what the session read, so a person must approve the action (session_content_unknown).</pre></td>
+  No human beneficiary is linked (asked: accountability.human_beneficiary eq 1).</pre></td>
 </tr>
 <tr>
 <td valign="top"><b>Established agent</b><br><sub>the record the network produces at maturity</sub></td>
@@ -304,18 +303,18 @@ that hostname when a presenter presents against your challenge.
 | `GET /` | The policies this gate runs, with their predicates |
 | `POST /gates/<policy>/challenge` `{ "presenter"?: "0x…" }` | Issue a signed challenge → `{ challenge, link, decide, status }`: the envelope (its `return` is this policy's `decide` address), the camera link, and where to watch for the answer |
 | `GET /gates/<policy>/present` | A page showing a fresh challenge as a QR code; it updates with the decision when the presentation arrives |
-| `GET /gates/<policy>/status?challenge=<nonce>` | `waiting`, or the decision for that challenge, until the challenge's deadline passes (then `404`). Read from the gate's state store, so it survives a restart and every instance sharing the store answers the same |
-| `POST /gates/<policy>/decide` `{ "token": "…", "approval"?: { "receipt", "action" } }` | Verify once, evaluate, decide → `200` allow / `403` block, body = the decision with its report. This is the challenge's return address: the presenter's app posts here itself. While the challenge is retained (until its deadline), the same token posted again — full or compact form — gets `409 { already_decided, decision, reasons, scope }` with the challenge's recorded answer, never a second decision; any other token for an answered challenge is refused (`challenge: already answered`). An early refusal (the relay refused the token, the presentation expired, the two verifiers disagreed, the policy changed since the challenge was issued) is recorded as the answer only when the token is proven to be Provian's answer to that challenge; a token that merely names its nonce records nothing, and a refusal that may clear on a resend records nothing, so the same token can be sent again: any relay answer that is not its refusal of the token itself (HTTP 200, `valid: false`, with a reason about the token's shape, signatures, binding, deadline or answers) — no answer, a 4xx about the request, 429, 5xx, the relay's on-chain or record checks (which it also reports when its own Base read fails), an unknown reason — and a seen-store or anchor read that failed |
-| any method `/gates/<policy>/resource` | The request-signed flow: `401` (or `402` for a paid resource) with the signed challenge, then a request-bound presentation, then a bound session window. A token this gate already decided, signed by the key its presentation committed, reuses the recorded decision while the presentation is inside its deadline and the policy stands exactly as it did (its questions, settings, `revision`, rule code and the action class's mode — a restart with a tightened rule decides afresh), and while the presentation still verifies under the Provian keys the gate trusts now: an allow admits and opens the window as a first decision would, a block is `403` with that decision. An allow a gate-written approval admitted is single-use: never reused, and it opens no window |
+| `GET /gates/<policy>/status?challenge=<nonce>` | `waiting`, or the decision for that challenge, until the challenge's deadline plus 60 seconds of clock skew (then `404`). Read from the gate's state store, so it survives a restart and every instance sharing the store answers the same |
+| `POST /gates/<policy>/decide` `{ "token": "…", "approval"?: { "receipt", "action" } }` | Verify once, evaluate, decide → `200` allow / `403` block, body = the decision with its report. The Provian app on phone and web sends the token here through Provian's relay. The SDK, CLI and MCP post here directly. Until the challenge's deadline plus 60 seconds of clock skew, the same token posted again — full or compact form — gets `409 { already_decided, decision, reasons, scope }` with the challenge's recorded answer, never a second decision; any other token for an answered challenge is refused (`challenge: already answered`). An early refusal (the relay refused the token, the presentation expired, the two verifiers disagreed, the policy changed since the challenge was issued) is recorded as the answer only when the token is proven to be Provian's answer to that challenge; a token that merely names its nonce records nothing, and a refusal that may clear on a resend records nothing, so the same token can be sent again: any relay answer that is not its refusal of the token itself (HTTP 200, `valid: false`, with a reason about the token's shape, signatures, binding, deadline or answers) — no answer, a 4xx about the request, 429, 5xx, the relay's on-chain or record checks (which it also reports when its own Base read fails), an unknown reason — and a seen-store or anchor read that failed |
+| any method `/gates/<policy>/resource` | The request-signed flow: `401` (or `402` for a paid resource) with the signed challenge, then a request-bound presentation, then a bound session window. The gate can reuse a recorded decision for the same token and request key. It must still hold the answer and trust the presentation's signing key. The policy must be unchanged (questions, settings, `revision`, rule code and mode). Reuse ends at the presentation's deadline plus 60 seconds of clock skew or one session lifetime after the decision, whichever comes first. A block returns `403` with that decision. The first reuse of an allow can open a window. Later reuses need a live window. Halts and standing changes still apply. An allow a gate-written approval admitted is single-use: never reused, and it opens no window |
 
-`<policy>` is one of the five worked examples (`counterparty-onboarding`, `payment-rail`, `repository-merge`, `mission-critical-action`, `sensitive-site`) or the seven capability examples (`device-bound-access`, `request-bound-session`, `gate-written-approval`, `standing-feed-revocation`, `session-content-step-up`, `gate-outcome`, `graduated-enforcement`).
+`<policy>` is one of the five worked examples (`counterparty-onboarding`, `payment-rail`, `repository-merge`, `mission-critical-action`, `sensitive-site`) or the seven capability examples (`device-bound-access`, `request-bound-session`, `gate-written-approval`, `standing-feed-revocation`, `session-content-step-up`, `gate-outcome`, `graduated-enforcement`). The service also accepts `catalog`. Its resource is `/catalog`.
 
-The same path as two commands, no HTTP:
+The walkthrough runs any of the five worked policies without a local HTTP server. It still fetches Provian's keys.
 
 ```bash
-GATE_DOMAIN=gate.example.com npm run walkthrough -- issue counterparty-onboarding > challenge.json
-# hand challenge.json to the presenter over any channel (or its "link" as a QR code); it returns a token
-GATE_DOMAIN=gate.example.com npm run walkthrough -- decide counterparty-onboarding --challenge challenge.json --token token.txt
+GATE_DOMAIN=gate.example.com npm run --silent walkthrough -- issue counterparty-onboarding > challenge.json
+# hand challenge.json to the presenter over any channel; it returns a token
+GATE_DOMAIN=gate.example.com npm run --silent walkthrough -- decide counterparty-onboarding --challenge challenge.json --token token.txt
 ```
 
 Exit code `0` is allow, `2` is block; the decision prints as JSON on stdout and its report on stderr.
@@ -369,9 +368,9 @@ the same challenges and answers. The first answer recorded for a challenge stand
 - **Request-bound presentations.** A presenter commits an Ed25519 request key when it presents; the
   token carries the key's JWK thumbprint under Provian's signature. Every request is signed with
   HTTP Message Signatures (RFC 9421, `tag="web-bot-auth"`, `alg="ed25519"`, covering `@method`,
-  `@authority`, `@path`, `@query`, `content-digest` and `provian-presentation`, at most 60 seconds,
-  single-use nonce). The gate refuses a presentation that committed no key (`request_key_unbound`)
-  or another key (`request_key_mismatch`).
+  `@authority` and `@path`, at most 60 seconds, single-use nonce). Cover `@query` for a query,
+  `content-digest` for a body, and `provian-presentation` and `signature-agent` when sent.
+  The gate refuses a presentation that committed no key (`request_key_unbound`) or another key (`request_key_mismatch`).
 - **Bound sessions.** A genuine allow of a request-bound presentation (never a monitor admission of
   what would have blocked, never a step-up a single-use approval admitted) opens a window keyed by the request key — only while a standing feed is
   attached and fresh (the service needs `GATE_FEED_URL`) and only when the presentation carries a
@@ -383,7 +382,7 @@ the same challenges and answers. The first answer recorded for a challenge stand
   `Provian-Approval` header on `/gates/<policy>/resource` (or `{ approval: { receipt, action } }` on
   `POST /gates/<policy>/decide`) to satisfy a single-use step-up.
 - **The standing feed.** The gate polls Provian's signed, hash-chained feed from a CDN (never the
-  relay). Once the gate has read an event (within its poll interval of publication), a key rotation
+  relay). Once the gate has verified the event, a key rotation
   ends the presenter's windows, a device revocation ends that device's, an adverse event makes the
   next request present afresh; a stale or broken feed suspends every window.
 - **Gate-written approvals.** When a person must approve, the gate writes and signs the action; the
@@ -399,7 +398,8 @@ the same challenges and answers. The first answer recorded for a challenge stand
   would have done, invite the presenter to earn a record), `step_up` (a policy objection asks for
   a device-bound presentation and a gate-written approval, and admits a narrower scope) or
   `enforce` (block). In monitor, every admitted request carries a decision with its `would_have`,
-  sealed into the admission log: a request with a presentation, one with none or with no live window
+  sealed into the admission log when attached. This covers a request with a presentation, one
+  with none or with no live window
   (it would have been challenged, so `would_have: block`, for `presentation_required`,
   `session_none` or the window's refusal), and one admitted on a live window. Every mode change,
   including each mode configured at start, is sealed into the admission log when one is attached
@@ -410,11 +410,11 @@ The full library surface is in [docs/library.md](docs/library.md).
 ## Optional operator admission log
 
 The gate operator decides whether to keep an admission log. The service and walkthrough keep it
-by default. Every returned decision writes exactly one receipt: **ALLOW and BLOCK**, including
-unsigned, expired, presenter-mismatch, tier, false-predicate and replay refusals — and, in monitor
-mode, the would-have decision of every request admitted with no presentation or on a live window
-(`without_presentation` in the record; `reverify-admission` re-checks it). Disable it with
-one setting:
+by default. With the log on, `decide` writes one receipt per decision, **ALLOW and BLOCK**.
+This includes unsigned, expired, presenter-mismatch, tier, false-predicate and replay refusals.
+In monitor mode the gate also logs what it would have decided for each request admitted
+with no presentation or on a live window (`without_presentation` in the record).
+`reverify-admission` rechecks that decision. Disable logging with one setting:
 
 ```sh
 GATE_ADMISSION_LOG=false npm start
@@ -441,14 +441,16 @@ update or delete API exists. Retained challenges live beside them under `challen
 replay/expiry refusals can include the issued envelope even after its live nonce is forgotten.
 Challenge retention is never used to authorize acceptance. A malformed token with no identifiable
 issued challenge records `challenge: null`; nothing is invented. Mount operator-owned durable
-storage for a container. Nothing in the log is sent to Provian; relay verification remains
-stateless and gates still do not register.
+storage for a container. The admission log stays with the operator. By default the gate sends
+the token and challenge to Provian's stateless verify endpoint (`/v1/present/verify`).
+Set `GATE_RELAY_VERIFY=false` to skip that check. Gates still do not register.
 
-Each receipt contains the **exact token string** (including its presenter PoP, Provian
+Each presentation receipt contains the **exact token string** (including its presenter PoP, Provian
 co-signature, presentation ID and burn ID), challenge, verification result, decision, six-heading
 reasons report and receipt time. It retains the public JWKS actually used, including a refreshed
 key after rotation, plus the gate's public key. It never stores a private key, HTTP headers, IPs,
-or an owner/vocabulary lookup. The only presenter data is what arrived in the presentation.
+or an owner/vocabulary lookup. When the gate checks an approval, the receipt also keeps the
+action and approval the caller supplied.
 The gate signs the whole receipt with a domain-separated Ed25519 signature; pin its public key
 independently at setup and retain old public keys when rotating the gate key.
 
@@ -465,12 +467,12 @@ An attached log must finish its durable write before a decision is returned. If 
 `decide` throws `AdmissionLogError`; the HTTP service returns 503 and never admits the request.
 It does not append a second fallback decision or undo a replay claim.
 
-### Run the five examples and re-verify a receipt
+### Run the examples and re-verify a receipt
 
 ```sh
 npm run build
 npm run contrast -- --json data/contrast.json
-# All five policies, both presenters: 10 decisions + 10 replay refusals = 20 receipt files.
+# Five worked examples and seven capability examples, each with both presenters and replays.
 # The contrast record includes the example gate's public JWK; retain it when running the example.
 npm run reverify-admission -- docs/admission-example.json docs/admission-example-gate-key.json
 ```
@@ -491,6 +493,7 @@ Offline re-verification of that entry prints:
 
 ```json
 {
+  "kind": "admission",
   "receipt_valid": true,
   "challenge": "verified",
   "presentation": {
@@ -583,7 +586,7 @@ Each runs on both fixture presenters, is replayed, and records the cases that sh
 | [`request-bound-session`](src/examples/request-bound-session.ts) | A presentation inside an RFC 9421 signed request, bound to the request key; then a window | The first request opens the window, a later request is admitted on its signature alone, the same signed request again is refused (nonce), a copied presentation id and standing handle under another key get a fresh challenge, and a presentation that committed no key is refused (`request_key_unbound`). |
 | [`gate-written-approval`](src/examples/gate-written-approval.ts) | The gate writes the exact payment (amount, currency, recipient, invoice); two people approve it | Both approvals admit, and `executeIfApproved` runs the example's payment callback once (the integration supplies that callback; the gate itself pays nothing); one approver is not enough; an action the agent altered fails the gate's signature; a genuine receipt never executes a different action. |
 | [`standing-feed-revocation`](src/examples/standing-feed-revocation.ts) | The standing feed ends windows | Once the gate has polled the event, a key rotation and a device revocation each end the window and refuse a later presentation under the old key or from the revoked device; an adverse event makes the next request present afresh; a stale feed suspends windows while a fresh presentation is still decided. |
-| [`session-content-step-up`](src/examples/session-content-step-up.ts) | The session-content rule every policy applies by default | A clean session passes; a tainted or unknown one steps up to a gate-written approval, and is admitted with a person's approval of the change. This example adds only the narrower scope. |
+| [`session-content-step-up`](src/examples/session-content-step-up.ts) | An opt-in check (`sessionContent: 'step_up'`) | A clean session passes. A tainted or unknown session needs a device-bound presentation and a person's approval of the change the gate wrote. Approval covers that change once. |
 | [`gate-outcome`](src/examples/gate-outcome.ts) | The gate as a witness | After the admitted job the gate signs and posts a favorable and an adverse outcome (a local stub stands in for the relay); a duplicate and an outcome for a presentation it never admitted are refused. |
 | [`graduated-enforcement`](src/examples/graduated-enforcement.ts) | One action class moved monitor → step_up → enforce | Monitor admits the fresh key with `would_have: block` and the earn-record `Link`; step-up asks for a device-bound presentation and an approval; enforce blocks. All three modes are sealed in the admission log. |
 
@@ -628,7 +631,7 @@ not records of real actors.**
 | `GATE_SESSION_CONTENT_STEP_UP` | none | Policy slugs (or `all`) whose tainted or unknown sessions step up to a gate-written approval |
 | `GATE_SESSION_CONTENT_REFUSE` | none | Policy slugs (or `all`) whose tainted or unknown sessions are refused |
 | `GATE_SESSION_CONTENT_OPT_OUT` | none | Policy slugs (or `all`) forced to `sessionContent: 'off'` |
-| `GATE_FEED_URL` | unset | The standing feed's base URL (https). Provian publishes it at `https://feed.provian.ai`. Unset: no bound-session windows; every request presents afresh |
+| `GATE_FEED_URL` | unset | The standing feed's base URL (https). Provian publishes it at `https://feed.provian.ai`. Without a feed, no bound-session windows open |
 | `GATE_FEED_MAX_STALENESS_SECONDS` | `900` | A feed head older than this suspends every window |
 | `GATE_FEED_POLL_SECONDS` | `60` | How often the feed is polled |
 | `GATE_SESSION_TTL_SECONDS` | `900` | A bound-session window's lifetime |
@@ -673,8 +676,10 @@ nonces, session windows, and feed checkpoints share the `GATE_STATE_URL` store a
 npm test
 ```
 
-The tests forge a Provian-shaped issuer and a presenter so the whole verify path runs offline, and
-every refusal is a RED control beside the allow it mirrors: a false predicate, adverse standing,
+The tests use a fixture issuer and presenter. Several tests start local HTTP servers.
+The unknown-key test fetches Provian's public keys from the relay.
+
+Every refusal is a RED control beside the allow it mirrors: a false predicate, adverse standing,
 replay, Standing withheld, a PE-fact token at a predicate gate, a challenge another gate signed,
 a token for another policy, the wrong audience, an expired challenge, the wrong presenter, an
 issuer key the relay did not publish, and a relay verify that refuses, disagrees, or is down; a
@@ -708,8 +713,8 @@ a second instance over one store beside the in-memory store that loses both; a s
 names a live challenge and records nothing, and a relay outage that is not recorded; an unreadable
 store, or one that cannot record an answer, answering 503; a decision made under another mode, and an
 allow a single-use approval admitted, never reused; an expired presentation recorded beside a
-seen-store outage that is not; tainted and unknown sessions stepping up under every stock policy
-beside an opted-out policy; and an edited or self-contradicting monitor record.
+seen-store outage that is not; tainted and unknown sessions passing by default, stepping up or being
+refused when the policy turns the check on; and an edited or self-contradicting monitor record.
 
 ## Further reading
 

@@ -10,7 +10,7 @@ evidence itself. The bundled policy reads it from the verified presentation.
 `Gate.create({ domain, key, admissionLog?, seenStore?, stateStore?, ... })` embeds the same gate as
 the standalone service. Publish `gate.wellKnownDocument()` on the named domain; hand out
 `await gate.issueChallenge(policy)` and call `await gate.decide(policy, exactToken)` on return.
-The returned `Decision` carries the six-heading report. Unknown, false or failed is BLOCK.
+The returned `Decision` carries the six-heading report. By default, unknown, false or failed is BLOCK.
 
 For operations that require separate authority or independent measurements, integrate
 [executeWithEvidence](receiver-evidence.md) at the receiving endpoint. A baseline
@@ -84,7 +84,8 @@ verification clock, policy descriptor, full local verification result, sanitized
 Base anchor-root observations, complete decision/report and gate public JWK. The receipt has a
 SHA-256 digest of recursively key-sorted JSON and a domain-separated Ed25519 signature over that
 digest. No presenter data is fetched to enrich the log. Public key/root evidence and the gate's
-own policy/challenge/decision are the only additions to the received disclosure.
+own policy, challenge and decision accompany the disclosure. The log also keeps the request
+key thumbprint, gate state objections and any approval and action supplied for the check.
 
 ## Offline re-verification
 
@@ -112,8 +113,8 @@ The offline CLI accepts an entry and trusted public-JWK file:
 npm run reverify-admission -- entry.json gate-public-jwk.json
 ```
 
-It evaluates the built-in default example policy when named by the entry. Custom policies belong
-to the operator and can be supplied through the library. Exit 0 authenticates a checked receipt
+It evaluates the named example policy with the example and hardening settings from the environment.
+Custom policies belong to the operator and can be supplied through the library. Exit 0 authenticates a checked receipt
 (including a real BLOCK); exit 1 rejects an invalid/untrusted receipt or an error; exit 2 reports
 a verification or policy mismatch. See the README's complete example entry and output.
 
@@ -146,31 +147,34 @@ those headers are sent. `expires - created` is at most 60 seconds and the nonce 
     and `Provian-Challenge: <base64url envelope>`; for a paid resource, `402` with the x402
     `PaymentRequired` body (`x402Version: 2`) whose `extensions["provian-presentation"]` is
     `{ challenge: <envelope> }`, the same headers, and the body base64-encoded in `PAYMENT-REQUIRED`;
-  - a presentation: the signature is verified with the presented key. A token this gate already
-    decided (`await gate.recordedDecision(policy, token)`: delivered to the return address first, or
-    sent here before, while the presentation is inside its own deadline) is not decided again when
-    the request is signed by the key the presentation committed, the presentation still verifies
-    under the Provian keys the gate trusts now, and the policy stands exactly as it was decided
-    under (`gate.policyFingerprint(policy)`, stored with the answer: its questions, disclosures,
+  - a presentation: the signature is verified with the presented key. The gate looks for a decision
+    on the same token (`await gate.recordedDecision(policy, token)`). It must still hold the answer.
+    Reuse ends at the presentation's deadline plus 60 seconds of clock skew or one session lifetime
+    after the decision, whichever comes first. The request must be signed by the key the presentation
+    committed. The presentation must still verify under the Provian keys the gate trusts now.
+    The policy must be unchanged (`gate.policyFingerprint(policy)`, stored with the answer: its questions, disclosures,
     settings, rule source, the action class's mode, the gate, and its `revision`). A rule function's
     closed-over values cannot be read, so the `revision` string is how its author says the rules are
     unchanged. It counts only for a policy made with `definePolicy`, and only while the policy carries
     the very rule functions that revision was defined with (`revisionOf(policy)` says which revision
     counts): then decisions are reused across restarts and instances. Otherwise, including a spread
     copy that swaps a rule function, they are reused only inside the process that made them, for the
-    same policy object (the stock policies are defined this way). Then an allow is reused, a block is `403` with that decision, and
-    nothing is claimed twice. An allow a gate-written approval admitted (`decision.approval`) is
+    same policy object. The stock policies use `definePolicy` with a revision. A block returns
+    `403` with that decision. The first reuse of an allow can open a window.
+    Later reuses need a live window. The gate checks halts and standing changes again.
+    An allow a gate-written approval admitted (`decision.approval`) is
     single-use: never reused, and it opens no window (`windowNotOpened: 'step_up_admits_once'`). Any other token — or the same token under
     another key — goes to `decide` with the signing key's thumbprint (`request_key_unbound` /
     `request_key_mismatch`; a used token is refused). A genuine allow (never a monitor admission of
-    what would have blocked) opens a window `{ thumbprint, presentation_id, handle, device_ref,
-    policy, expires_at }` when windows may open and the presentation carries a standing handle;
+    what would have blocked) opens a window `{ thumbprint, jwk, presentation_id, handle, device_ref,
+    policy, opened_at, expires_at }` when windows may open and the presentation carries a standing handle;
     otherwise `windowNotOpened` says why;
   - a later request: signature only, on a live window;
-  - in monitor mode, a request with no presentation, or with no live window, is admitted with its
-    would-have decision (`gate.decideWithoutPresentation`: `would_have: block`, for
-    `presentation_required`, `session_none` or the window's refusal), and a request on a live window
-    with a `would_have: allow` decision; each is sealed into the admission log.
+  - in monitor mode, a failed signature check or an enforced console halt still blocks the request.
+    For requests admitted without a token, `gate.decideWithoutPresentation` records
+    `would_have: allow` on a live window. Otherwise it records `would_have: block` for
+    `presentation_required`, `session_none` or the window's refusal.
+    The gate seals each decision in the admission log if attached.
 - `SessionRegistry({ ttlSeconds?, requireFeed?, stateStore?, maxHeadAgeSeconds? })` holds the
   windows. Pass the same state store the gate uses for decisions. The standalone service
   persists the feed checkpoint in that store, so a cold instance can read intervening
@@ -190,18 +194,18 @@ reads them defensively; a field present in the wrong shape is refused
 A policy with `requireDeviceBinding: true` issues challenges carrying `require: { device_binding: true }`,
 and `decide` refuses a presentation whose `device.bound` is not `true` (`device_binding_required`) in
 `enforce` and `step_up`; in `monitor` it is admitted with `would_have: block` and that reason.
-`device_binding` is the only requirement key; any other key, or a value other than `true`, makes the
-envelope malformed. The gate's signature commits it with one extra signing-string line after the
+This gate accepts only `device_binding: true` in `require`. It rejects `minimum_burn_atomic` and
+any other key. The gate's signature commits the requirement with one extra signing-string line after the
 `disclosures=` line, `require=<names>` (the keys whose value is true, sorted, comma-joined; today
 `require=device_binding`), present only when at least one requirement is true; envelopes without it
 sign exactly as before. `issueGateChallenge`, `parseGateChallenge`
 and `verifyGateChallenge` handle both.
 
-The session-content rule applies to every policy by default (`stepUpObjections(policy, view)`):
-`clean` passes, `tainted` or `unknown` steps up to a gate-written approval (`sessionContentStepUp`).
-No statement reads `unknown`, and a PE-fact presentation states none under one signature, so it
-steps up too. A policy opts out with `sessionContent: 'off'` (the service: `GATE_SESSION_CONTENT_OPT_OUT`).
-A policy's own `stepUp` objections are added to the rule's.
+Session content is opt-in. `sessionContent` defaults to `'off'`. With the check on, `clean` passes.
+For `tainted` or `unknown`, `'step_up'` requires a device-bound presentation and a gate-written
+approval. `'refuse'` blocks either. A missing statement counts as `unknown`, including on a PE-fact
+presentation. In the service, use `GATE_SESSION_CONTENT_STEP_UP` or `GATE_SESSION_CONTENT_REFUSE`.
+`GATE_SESSION_CONTENT_OPT_OUT` forces the check off. The policy's own `stepUp` rule still applies.
 
 ## Gate-written approvals
 
@@ -211,7 +215,8 @@ for approval, so a gate never signs an action that cannot reach an approver: `fi
 keys (1–64 characters of letters, digits, `_`, `.` or `-`; never `__proto__`, `constructor` or
 `prototype`), and every value is a string of at most 512 characters, a finite number or a boolean —
 no arrays, objects or null (`gateActionFieldsRefusal(fields)` names the first problem); `text` is at
-most 2000 characters; `action_class` is lowercase letters, digits and `_.:-`; one to four approvers,
+most 2000 characters. `action_class` starts with a lowercase letter or digit and allows up to 63
+more lowercase letters, digits or `_.:-`. Choose one to four distinct approvers,
 at least `required`. `clipText` / `fieldString` cut a long string to fit.
 
 ```
@@ -245,7 +250,8 @@ seal and returns what it records.
 
 Every decision carries `mode`, `would_have` and `scope`:
 
-- **monitor** admits, records what enforcement would have done in `would_have`, and sets `link` to
+- **monitor** admits unless a console halt is enforced. It records what enforcement would have
+  done in `would_have` and sets `link` to
   `<https://provian.ai/gates>; rel="provian-earn-record"` (send it as a `Link` header). Through
   `authorizeRequest`, every request monitor admits carries such a decision, including one with no
   presentation; each is sealed into an attached admission log (`without_presentation` marks those
@@ -275,8 +281,7 @@ On first use, the subscriber verifies the signed `provian-standing-halts+jwt` sn
 `feed/v1/halts.json`. It takes owner status from the snapshot through `as_of_seq`.
 Use a shared registry and cursor store together when running several instances.
 
-Each effect applies at this gate once its subscriber has read the event (within the poll interval of
-its publication), not at the moment it happened at the source:
+The gate acts when the subscriber verifies the event. Catching up can take more than one poll.
 
 | Event | Effect |
 |---|---|
