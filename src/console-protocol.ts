@@ -111,6 +111,12 @@ export function verifyEnrolled(jws: string, sentNonce: string): EnrolAnswer | nu
 
 /** The document, or why it is refused. The caller compares versions with what it holds. */
 export function verifyDocument(jws: string, consoleKey: ConsoleJwk, gateId: string, sentNonce: string): ConsoleDocument | string {
+  const read = readDocument(jws, consoleKey, gateId, sentNonce);
+  return typeof read === 'string' ? read : read.problem ?? read.doc;
+}
+
+/** As `verifyDocument`, but a document whose only fault is its rules still yields its halts. */
+export function readDocument(jws: string, consoleKey: ConsoleJwk, gateId: string, sentNonce: string): { doc: ConsoleDocument; problem?: string } | string {
   const verdict = verifyProvianJws(jws, [consoleKey], CONSOLE_TYP.document);
   if (!verdict.ok) return verdict.reason;
   const m = verdict.payload;
@@ -119,12 +125,12 @@ export function verifyDocument(jws: string, consoleKey: ConsoleJwk, gateId: stri
   if (m.v !== 1 || !only(m, ['v', 'gate_id', 'nonce', 'version', 'issued_at', 'rules', 'halts', 'next_jwk', 'end'])) return 'document_malformed';
   if (!count(m.version) || m.version < 1 || !count(m.issued_at) || (m.end !== undefined && m.end !== true) ||
       (m.next_jwk !== undefined && !parseJwk(m.next_jwk))) return 'document_malformed';
-  if (!parseRules(m.rules)) return 'rules_malformed';
+  const problem = parseRules(m.rules) ? null : 'rules_malformed';
   const halts: unknown = m.halts;
   if (!Array.isArray(halts) || halts.length > MAX_TARGETS || new Set(halts.map(h => isRecord(h) ? h.target : h)).size !== halts.length ||
       !halts.every(h => only(h, ['target', 'halted', 'version']) && isTarget(h.target) && typeof h.halted === 'boolean' && count(h.version)))
-    return 'halts_malformed';
-  return m as unknown as ConsoleDocument;
+    return problem ?? 'halts_malformed';
+  return { doc: m as unknown as ConsoleDocument, ...(problem ? { problem } : {}) };
 }
 
 /** A halt or lift as evidence, whichever source ordered it. */

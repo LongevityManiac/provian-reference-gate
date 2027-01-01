@@ -1,7 +1,10 @@
 /** The gate in front of a real HTTP service: what is forwarded, what is not, and what a read costs. */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { sign } from 'node:crypto';
 import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type RequestListener, type Server } from 'node:http';
+import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { AddressInfo } from 'node:net';
 import { createGateService } from '../service.js';
 import { upstreamFromEnv } from '../upstream.js';
@@ -22,6 +25,10 @@ async function front(o: RigOptions = {}, env: NodeJS.ProcessEnv = {}) {
     seen.push(req);
     const url = new URL(req.url!, 'http://x');
     if (url.pathname === '/v2/moved') { res.writeHead(302, { location: '/v2/items?page=1' }).end(); return; }
+    if (url.pathname === '/v2/to') { res.writeHead(302, { location: url.searchParams.get('at')!.replace('PORT', String(port)) }).end(); return; }
+    if (url.pathname === '/v2/101') { req.socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: x\r\n\r\n'); return; }
+    if (url.pathname === '/v2/099') { req.socket.end('HTTP/1.1 099 Odd\r\nContent-Length: 2\r\n\r\nhi'); return; }
+    if (url.pathname === '/v2/304' || url.pathname === '/v2/204') { res.writeHead(Number(url.pathname.slice(4)), { 'content-length': 5000 }).end(); return; }
     if (url.pathname === '/v2/inside') { res.writeHead(302, { location: '/admin' }).end(); return; }
     if (url.pathname === '/v2/broken') { res.writeHead(503).end('down'); return; }
     if (url.pathname === '/v2/cut') { req.socket.destroy(); return; }
@@ -49,7 +56,7 @@ async function front(o: RigOptions = {}, env: NodeJS.ProcessEnv = {}) {
     return call(path, signed(pathname, { method, query, headers: extra }).headers as Record<string, string>, method);
   };
   const receipt = async (headers: IncomingHttpHeaders) => (await g.receipts.read(headers['provian-gate-decision'] as string))!.claims;
-  return { ...g, seen, call, read, receipt };
+  return { ...g, seen, at, call, read, receipt };
 }
 
 test('a signed read is forwarded without the caller’s credentials, and the receipt id travels both ways', async () => {
@@ -165,4 +172,62 @@ test('a console halt stops the upstream even while watching', async () => {
   assert.equal(f.seen.length, 1);
   await f.tell({ halts: [{ target: bot.thumbprint, halted: false }] });
   assert.equal((await f.read('/api/items')).status, 200);
+});
+
+test('a location the gate cannot read, or on another port or scheme of the same host, is dropped', async () => {
+  const f = await front();
+  for (const at of ['http://[', '//', 'https://127.0.0.1:PORT/v2/items', 'http://127.0.0.1:1/v2/items']) {
+    const r = await f.read('/api/to?at=' + encodeURIComponent(at));
+    assert.deepEqual([r.status, r.headers.location], [302, undefined], at);
+  }
+  for (const [at, location] of [['http://127.0.0.1:PORT/v2/items', '/api/items'], ['https://other.example/x', 'https://other.example/x']])
+    assert.equal((await f.read('/api/to?at=' + encodeURIComponent(at!))).headers.location, location);
+});
+
+test('an upstream that switches protocols or closes early answers 502; an answer with no body keeps its length', async () => {
+  const f = await front({}, { GATE_UPSTREAM_TIMEOUT_SECONDS: '20' });
+  for (const path of ['/api/101', '/api/099', '/api/cut']) {
+    const r = await Promise.race([f.read(path), sleep(5000, null, { ref: false })]);
+    assert.equal(r?.status, 502, path);
+  }
+  const unchanged = await f.read('/api/304');
+  assert.deepEqual([unchanged.status, unchanged.headers['content-length']], [304, '5000']);
+  const empty = await f.read('/api/204');
+  assert.deepEqual([empty.status, empty.headers['content-length']], [204, undefined]);
+});
+
+test('a caller that leaves stops the upstream request and still pays for it', async () => {
+  const f = await front({ rules: '{"limits":{"signed_per_day":2}}' }, { GATE_UPSTREAM_TIMEOUT_SECONDS: '20' });
+  const req = request({ host: '127.0.0.1', port: f.at, path: '/api/slow', headers: { host: DOMAIN, ...signed('/api/slow').headers } as Record<string, string>, agent: false });
+  req.on('error', () => undefined).end();
+  while (!f.seen.length) await sleep(10);
+  const closed = once(f.seen[0]!.socket, 'close');
+  req.destroy();
+  assert.ok(await Promise.race([closed, sleep(3000, null, { ref: false })]), 'the upstream request goes on');
+  while (!f.events.length) await sleep(10);
+  assert.equal((await f.receipt((await f.read('/api/items')).headers)).used, 2);
+});
+
+test('a path parameter cannot hide a climb, and an underscore cannot hide a header', async () => {
+  const f = await front();
+  for (const path of ['/api/..;/admin', '/api/%2e%2e;/admin', '/api/..%3b/admin', '/api/a/..;x=1/admin', '/api/.;/admin'])
+    assert.equal((await f.read(path)).status, 400, path);
+  assert.equal(f.seen.length, 0);
+  assert.equal((await f.read('/api/a;x=1/b..;c')).body, 'GET /v2/a;x=1/b..;c');
+  await f.read('/api/items', { provian_gate_decision: 'forged', Signature_Agent: 'forged', x_kept: 'yes' });
+  const got = f.seen.at(-1)!.headers;
+  assert.deepEqual([got['provian_gate_decision'], got['signature_agent'], got['x_kept']], [undefined, undefined, 'yes']);
+});
+
+test('only /catalog gives ?limit=100 a meaning', async () => {
+  const f = await front();
+  const now = Math.floor(Date.now() / 1000);
+  const minimal = (nonce: string) => {
+    const params = `("@authority" "signature-agent");created=${now};expires=${now + 60};nonce="${nonce}";keyid="${bot.thumbprint}";alg="ed25519";tag="web-bot-auth"`;
+    const base = `"@authority": ${DOMAIN}\n"signature-agent": "https://bot.example"\n"@signature-params": ${params}`;
+    return { 'signature-agent': '"https://bot.example"', 'signature-input': 'sig1=' + params, signature: 'sig1=:' + sign(null, Buffer.from(base), bot.privateKey).toString('base64') + ':' };
+  };
+  assert.equal((await f.call('/api/items?limit=100', minimal('a'.repeat(22)))).status, 200);
+  const r = await f.call('/catalog?limit=100', minimal('b'.repeat(22)));
+  assert.deepEqual([r.status, JSON.parse(r.body).reason], [401, 'signature_coverage_invalid']);
 });

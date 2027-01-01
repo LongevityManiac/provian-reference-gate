@@ -26,14 +26,14 @@ npm run --silent control -- disconnect
 ```
 
 In a container use `docker exec <container> node dist/control.js disconnect`. The console's rules and
-halts stop applying at the next poll. A used code never reconnects the gate. To change consoles,
+halts stop applying at the next poll. No code works twice, also not an older one. To change consoles,
 disconnect and start with the new address and code.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `GATE_CONSOLE_URL` | unset | Where the console is. `https`, or `http` on this machine |
 | `GATE_CONSOLE_CODE` | unset | The one-time code. Needed once |
-| `GATE_CONSOLE_HALTS` | enforce | `watch`: a console halt is recorded but does not block while the gate only watches |
+| `GATE_CONSOLE_HALTS` | `enforce` | `watch`: a console halt is recorded but does not block while the gate only watches |
 | `GATE_RULES` | defaults below | Local rules as JSON, without `mode`. This is the floor |
 
 ## Rules
@@ -73,14 +73,15 @@ A gate started in watch mode can be raised to enforce by the console and brought
 in enforce mode stays there. The rules cover `/catalog` and the [upstream](#put-the-gate-in-front-of-your-own-service),
 which share one daily count. Other presentation policies keep their own settings.
 
-An unknown field refuses the whole document. The gate keeps the last good one and reports the problem.
+An unknown field refuses the rules. The gate keeps the last good ones and reports the problem. New halts
+in the same document [still apply](#halts).
 
 ### Targets
 
 A target is a request-key thumbprint, which is the `keyid` in every receipt, or a standing handle. It
 is 16 to 128 characters of `A-Z a-z 0-9 _ -`. Wallet addresses are refused. So is a device reference
 that has been presented to this gate. One it has never seen looks exactly like a handle, so it is
-accepted and matches nobody.
+accepted and matches nobody. A target accepted once stays accepted, so that it can be lifted.
 
 ## Halts
 
@@ -92,6 +93,10 @@ A halt stops a caller until an explicit lift.
   is let through like any other. Enforce with signatures required to keep it out.
 - Console, operator and owner halts are separate. Lifting one leaves the others.
 - Leaving a halt out of a document does not lift it. Send `"halted": false`.
+- A halt does not wait for a correction. When a newer document is refused only for its rules or for one
+  of its halts, its other halts apply at once. Its lifts and rules do not, and `version_applied` stays.
+- A watching gate that cannot read its store lets callers through as before, except a signed caller
+  whose halt it cannot check. That caller gets `503`.
 - A lift never reopens a session that the halt ended.
 - Each change to a target needs a higher `version`. Unix time in milliseconds works.
 
@@ -101,11 +106,13 @@ A halt stops a caller until an explicit lift.
 |---|---|
 | The console is down or unreachable | Keeps the last verified rules and halts, also after a restart |
 | A document does not verify, is older, or reuses a version | Keeps the last good one and reports `problem` |
+| Only the rules or a halt in a document are refused | The same, but applies its other halts |
 | The console ends the enrolment | Keeps the last rules and halts, and says so in its log |
 | The events queue passes 10,000 | Drops the oldest and reports the count |
 
-Decisions never wait for the console. On a host that freezes timers between requests, the first
-request after a pause syncs first and waits one second at most.
+Decisions never wait for the console, and a console that is slow to take events does not delay halts. On
+a host that freezes timers between requests, the gate syncs when a request arrives after two missed
+polls, and at least 20 seconds. Requests wait for that sync for one second at most.
 
 ## Messages
 
@@ -175,6 +182,7 @@ refused. Answer with a document, signed by the key named in `console_kid`:
 | `problem` | Cause |
 |---|---|
 | `jws_malformed`, `jws_unsupported_alg`, `jws_wrong_typ`, `jws_unknown_kid`, `jws_bad_signature` | The signature or its header |
+| `jws_issuer_mismatch` | The payload has an `iss`. Leave it out |
 | `wrong_gate`, `wrong_nonce` | The answer is for another gate or another request |
 | `older_version`, `version_reused` | `version` went back, or has different content |
 | `document_malformed`, `rules_malformed`, `halts_malformed` | An unknown field or a value out of range |
@@ -278,9 +286,13 @@ read from `https://internal.example/v1/items?x=1`. Other methods get `405`.
   `Set-Cookie` is not returned.
 - `Provian-Gate-Decision` carries the receipt id, to the service and back to the caller. The receipt is
   at `/receipts/<id>`.
-- The gate follows no redirects. It returns them with the location mapped to its own path.
-- If the service cannot be reached or is too slow, the caller gets `502`. Neither that nor a `5xx` from
-  the service uses up a read.
+- The gate follows no redirects. It returns them with the location mapped to its own path. A location
+  elsewhere on the service's host, on another port or scheme included, is left out.
+- If the service cannot be reached, is too slow or switches protocols, the caller gets `502`. Neither
+  that nor a `5xx` from the service uses up a read.
+- A caller that leaves stops the request to the service, and the read counts.
+- Path segments that climb, such as `..`, `%2e%2e` and `..;`, get `400`. Headers spelled with `_` count as
+  their `-` form and are dropped with it.
 - An answer that passes a limit midway is cut off, never ended normally.
 - For the higher limit, get a challenge from `POST /gates/catalog/challenge` and send the presentation in
   a signed request with `Provian-Presentation`.

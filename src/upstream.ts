@@ -19,11 +19,12 @@ export interface Forwarded {
   readonly body: IncomingMessage;
 }
 
-/** Every `provian-*` header goes too: a caller cannot hand the upstream a decision of its own. */
+/** Every `provian-*` header goes too: a caller cannot hand the upstream a decision of its own. Many
+ *  servers read `_` as `-`, so both spellings count. */
 function passable(headers: IncomingHttpHeaders, drop: readonly string[]): Record<string, string | string[]> {
   const gone = new Set([...HOP_BY_HOP, ...drop, ...(headers.connection ?? '').toLowerCase().split(',').map(h => h.trim())]);
   return Object.fromEntries(Object.entries(headers).filter((e): e is [string, string | string[]] =>
-    e[1] !== undefined && !gone.has(e[0]) && !e[0].startsWith('provian-')));
+    e[1] !== undefined && !gone.has(e[0]) && !gone.has(e[0].replaceAll('_', '-')) && !/^provian[-_]/.test(e[0])));
 }
 
 export class Upstream {
@@ -32,33 +33,49 @@ export class Upstream {
   /** `/api/a/b?c` → `<GATE_UPSTREAM_URL>/a/b?c`, or null for a path that could climb out of it. */
   target(url: URL): URL | null {
     const rest = url.pathname.slice(this.path.length);
-    try { if (decodeURIComponent(rest).split(/[\\/]/).some(s => s === '..' || s === '.')) return null; } catch { return null; }
+    // `..;x` is `..` to a server that strips path parameters.
+    try { if (decodeURIComponent(rest).split(/[\\/]/).some(s => /^\.\.?(;|$)/.test(s))) return null; } catch { return null; }
     return new URL(this.base.href + rest + url.search);
   }
 
-  /** Ask the upstream. Resolves once its headers arrive, and rejects if it cannot be read. */
-  open(req: IncomingMessage, to: URL, receipt: string): Promise<Forwarded> {
+  /** Redirects go to the caller, in the gate's own paths. One elsewhere on the upstream's host is not
+   *  disclosed, and one that cannot be read is dropped. */
+  private location(raw: string, from: URL): string | null {
+    let at: URL;
+    try { at = new URL(raw, from); } catch { return null; }
+    if (at.hostname !== this.base.hostname) return raw;
+    return at.origin === this.base.origin && at.pathname.startsWith(this.base.pathname)
+      ? this.path + at.pathname.slice(this.base.pathname.length) + at.search + at.hash : null;
+  }
+
+  /** Ask the upstream. Resolves once its headers arrive, and rejects if it cannot be read or `gone` fires. */
+  open(req: IncomingMessage, to: URL, receipt: string, gone: AbortSignal): Promise<Forwarded> {
     const { auth, maxBytes, timeoutMs } = this.o;
     return new Promise((resolve, reject) => {
       const out = (to.protocol === 'https:' ? https : http)(to, {
-        method: req.method, signal: AbortSignal.timeout(timeoutMs),
+        method: req.method, signal: AbortSignal.any([gone, AbortSignal.timeout(timeoutMs)]),
         headers: { ...passable(req.headers, CALLER_ONLY), ...(auth ? { authorization: auth } : {}), [DECISION_HEADER]: receipt },
       }, body => {
         // Discarding an answer must not raise an unhandled error.
         body.on('error', () => undefined);
-        if (req.method !== 'HEAD' && Number(body.headers['content-length']) > maxBytes) { body.destroy(); reject(new Error('upstream answer too large')); return; }
-        const headers = passable(body.headers, ['set-cookie']);
-        if (body.headers.location) {
-          // Redirects go to the caller, in the gate's own paths. One elsewhere on the upstream is not disclosed.
-          const at = new URL(body.headers.location, to);
-          if (at.origin === this.base.origin) {
-            if (at.pathname.startsWith(this.base.pathname)) headers.location = this.path + at.pathname.slice(this.base.pathname.length) + at.search + at.hash;
-            else delete headers.location;
-          }
+        const status = body.statusCode ?? 0;
+        const empty = req.method === 'HEAD' || status === 204 || status === 304;
+        if (status < 200 || status > 599 || (!empty && Number(body.headers['content-length']) > maxBytes)) {
+          body.destroy();
+          reject(new Error('upstream answer refused'));
+          return;
         }
-        resolve({ status: body.statusCode ?? 502, headers: { ...headers, [DECISION_HEADER]: receipt }, body });
+        const headers = passable(body.headers, ['set-cookie', ...(status === 204 ? ['content-length'] : [])]);
+        if (body.headers.location) {
+          const location = this.location(body.headers.location, to);
+          if (location === null) delete headers.location;
+          else headers.location = location;
+        }
+        resolve({ status, headers: { ...headers, [DECISION_HEADER]: receipt }, body });
       });
       out.on('error', reject);
+      // No answer at all, or a protocol switch.
+      out.on('close', () => reject(new Error('upstream closed')));
       out.end();
     });
   }

@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { canonicalJson, isRecord, sha256Hex, sha256Tagged } from './canonical.js';
 import { catalogPolicy } from './catalog.js';
-import { CONSOLE_TYP, MAX_EVENTS, signConsoleMessage, signHalt, verifyDocument, verifyEnrolled,
+import { CONSOLE_TYP, MAX_EVENTS, signConsoleMessage, signHalt, readDocument, verifyEnrolled,
   type ConsoleJwk, type EventBatch, type EnrolRequest, type SyncRequest } from './console-protocol.js';
 import type { GateEvent } from './events.js';
 import type { Gate } from './gate.js';
@@ -19,6 +19,8 @@ import { GateStateError, type GateStateStore } from './state-store.js';
 
 const KEY = 'console';
 const MAX_QUEUE = 10_000;
+/** Longer than any round takes. Nothing heard for this long means the host froze the timers. */
+const STALL_MS = 20_000;
 const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
 const GATE_VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
@@ -26,8 +28,8 @@ interface Enrolment {
   readonly status: 'active' | 'ended' | 'disconnected';
   /** Moves on at a local disconnect, which drops the halts kept under the old one. */
   readonly epoch: number;
-  /** A code is used once, so a restart never undoes a disconnect. */
-  readonly code_sha256: string;
+  /** Every code used so far. None is used twice, so a restart never undoes a disconnect. */
+  readonly codes_sha256: readonly string[];
   readonly gate_id: string;
   readonly console_jwk: ConsoleJwk;
   readonly poll_seconds: number;
@@ -40,7 +42,7 @@ interface Enrolment {
 async function readEnrolment(state: GateStateStore): Promise<{ version: number; value: Enrolment } | null> {
   const record = await state.getSessionRecord(KEY, 0);
   if (!record) return null;
-  if (!isRecord(record.value) || !parseRules(record.value.rules)) throw new GateStateError('the stored console enrolment is malformed');
+  if (!isRecord(record.value) || !parseRules(record.value.rules) || !Array.isArray(record.value.codes_sha256)) throw new GateStateError('the stored console enrolment is malformed');
   return { version: record.version, value: record.value as unknown as Enrolment };
 }
 /** Write the next version. False when another replica wrote it first. */
@@ -89,7 +91,9 @@ export class GateConsole {
   private problem: string | undefined;
   private noted = '';
   private codeRefused = false;
+  /** When a round last started or ended. */
   private last = 0;
+  private catchUp: Promise<void> | null = null;
   private cycle: Promise<void> | null = null;
   private flushing = false;
   private stopped = false;
@@ -111,9 +115,12 @@ export class GateConsole {
   }
   stop(): void { this.stopped = true; clearTimeout(this.timers.poll); clearTimeout(this.timers.flush); }
 
-  /** A host may freeze timers between requests. Catch up, waiting one second at most. */
+  /** A host may freeze timers between requests. Catch up, waiting one second at most. While the timers
+   *  run, a request never waits, however slow the console is. */
   async refresh(): Promise<void> {
-    if (Date.now() - this.last > 2 * this.pollMs) await Promise.race([this.sync(), sleep(1000, undefined, { ref: false })]);
+    if (!this.catchUp && Date.now() - this.last > Math.max(2 * this.pollMs, STALL_MS))
+      this.catchUp = Promise.race([this.sync(), sleep(1000, undefined, { ref: false })]).finally(() => { this.catchUp = null; });
+    await this.catchUp;
   }
 
   /** Queue a decision receipt or a halt. Never waits. */
@@ -126,16 +133,17 @@ export class GateConsole {
     this.timers.flush ??= setTimeout(() => { delete this.timers.flush; void this.flush(); }, 1000).unref();
   }
 
-  /** One round: read the store, enrol if needed, fetch the document, send events. Never rejects. */
+  /** One round: read the store, enrol if needed, fetch the document. Events follow on their own, so a
+   *  console that is slow to take them delays nothing. Never rejects. */
   sync(): Promise<void> {
     return this.cycle ??= this.round().catch((err: unknown) => this.note(err instanceof Error ? err.message : String(err)))
-      .finally(() => { this.cycle = null; });
+      .finally(() => { this.cycle = null; this.last = Date.now(); void this.flush(); });
   }
 
   private get pollMs(): number { return (this.held?.value.poll_seconds ?? 15) * 1000; }
   private newCode(): string | null {
     const { code } = this.o;
-    return code && !this.codeRefused && sha256Hex(code) !== this.held?.value.code_sha256 ? code : null;
+    return code && !this.codeRefused && !this.held?.value.codes_sha256.includes(sha256Hex(code)) ? code : null;
   }
   private trim(): void {
     const over = Math.max(0, this.queue.length - MAX_QUEUE);
@@ -166,10 +174,8 @@ export class GateConsole {
     const code = this.newCode();
     if (code) await this.enrol(code).catch((err: unknown) => this.note(err instanceof Error ? err.message : String(err)));
     const status = this.held?.value.status;
-    if (status === 'active') {
-      await this.fetchDocument();
-      await this.flush();
-    } else if (status === 'ended') {
+    if (status === 'active') await this.fetchDocument();
+    else if (status === 'ended') {
       this.note('THE CONSOLE ENDED THIS ENROLMENT. Its last rules and halts still apply. Set a new GATE_CONSOLE_CODE, or run `npm run control -- disconnect` to drop them');
     } else if (!code && !this.codeRefused) this.note('not connected. Set a new GATE_CONSOLE_CODE');
   }
@@ -204,7 +210,7 @@ export class GateConsole {
     // Rules and halts from before stay until the new console replaces them.
     const before = this.held?.value;
     await writeEnrolment(state, this.held?.version ?? 0, {
-      status: 'active', epoch: before?.epoch ?? 0, code_sha256: sha256Hex(code), gate_id: answer.gate_id, console_jwk: answer.console_jwk,
+      status: 'active', epoch: before?.epoch ?? 0, codes_sha256: [...before?.codes_sha256 ?? [], sha256Hex(code)], gate_id: answer.gate_id, console_jwk: answer.console_jwk,
       poll_seconds: answer.poll_seconds ?? 15, version: 0, content_sha256: '', rules: before?.rules ?? {},
     });
     await this.load();
@@ -224,16 +230,20 @@ export class GateConsole {
     const { status, body } = await this.post('/sync', CONSOLE_TYP.sync, message);
     if (status !== 200) { this.note(`sync refused (${status}): ${body.slice(0, 200)}`); return; }
     const refuse = (why: string): void => { this.problem = why; this.note(`document refused (${why}). The last good one still applies`); };
-    const doc = verifyDocument(body, held.console_jwk, held.gate_id, nonce);
-    if (typeof doc === 'string') return refuse(doc);
+    const read = readDocument(body, held.console_jwk, held.gate_id, nonce);
+    if (typeof read === 'string') return refuse(read);
+    const { doc } = read;
     const content = sha256Tagged({ rules: doc.rules, halts: doc.halts });
     if (doc.version < held.version) return refuse('older_version');
-    if (doc.version === held.version && content !== held.content_sha256) return refuse('version_reused');
+    if (doc.version === held.version && content !== held.content_sha256) return refuse(read.problem ?? 'version_reused');
     if (doc.version > held.version) {
-      if (await gate.sessions.anyDevice([...doc.rules.blocked ?? [], ...doc.rules.allowed ?? []])) return refuse('target_is_a_device');
-      // Halts first: the version counts as applied only once every halt in it is stored.
-      const why = await gate.sessions.consoleHalts(doc.halts, gate.nowSeconds());
-      if (why) return refuse(why);
+      const named = (r: GateRules): string[] => [...r.blocked ?? [], ...r.allowed ?? []];
+      const before = named(held.rules);
+      const why = read.problem ?? ((await gate.sessions.devicesAmong(named(doc.rules).filter(t => !before.includes(t)))).length ? 'target_is_a_device' : null);
+      // Halts first: the version counts as applied only once every halt in it is stored. They cannot
+      // wait for the console to correct its rules.
+      const halts = await gate.sessions.consoleHalts(doc.halts, gate.nowSeconds(), !why);
+      if (why ?? halts) return refuse((why ?? halts)!);
     }
     this.problem = undefined;
     this.note('');

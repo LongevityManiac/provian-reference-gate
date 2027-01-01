@@ -114,13 +114,13 @@ export async function main(): Promise<void> {
   }
 
   const { GATE_CONSOLE_URL: consoleAt, GATE_CONSOLE_CODE: code, GATE_CONSOLE_HALTS: halts } = process.env;
-  if (halts && halts !== 'watch') throw new Error('GATE_CONSOLE_HALTS can only be watch');
+  if (halts && halts !== 'watch' && halts !== 'enforce') throw new Error('GATE_CONSOLE_HALTS must be enforce or watch');
   if (consoleAt) {
     gateConsole = new GateConsole({ gate, state: stores.state, url: consoleAt, floor: rules, haltsWatch: halts === 'watch',
       routes: ['/catalog', ...(upstream ? [upstream.path] : [])], ...(code ? { code } : {}) });
   }
   const receipts = new PublicReceipts(gate, stores.state, emit);
-  const catalog = new Catalog({ gate, policy, state: stores.state, nonces: stores.nonces, receipts, webOnly, rules: () => gateConsole?.rules ?? rules, ...(work ? { work } : {}) });
+  const catalog = new Catalog({ gate, policy, state: stores.state, nonces: stores.nonces, receipts, webOnly, ...(gateConsole || process.env.GATE_RULES ? { rules: () => gateConsole?.rules ?? rules } : {}), ...(work ? { work } : {}) });
   // A getter, because a console can change the thresholds while the gate runs.
   if (!webOnly) Object.defineProperty(policies, 'catalog', { enumerable: true, get: () => catalog.policy });
   await gateConsole?.start();

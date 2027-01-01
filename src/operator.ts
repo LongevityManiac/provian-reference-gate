@@ -19,7 +19,7 @@ export async function applyCommand(gate: Gate, catalog: Catalog, key: Ed25519Pub
       !verify(null, Buffer.from(canonicalJson(input.command)), createPublicKey({ key: { ...key }, format: 'jwk' }),
         Buffer.from(input.signature, 'base64url'))) return null;
   // Neither a wallet address nor a device reference names a caller. Halting one would stop nobody.
-  if (await gate.sessions.anyDevice([target])) return null;
+  if ((await gate.sessions.devicesAmong([target])).length) return null;
   const before = await catalog.session(target);
   if (!await gate.sessions.operatorHalt(target, halted, version, now)) return null;
   const after = await catalog.session(target);

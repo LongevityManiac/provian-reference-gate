@@ -635,7 +635,7 @@ not records of real actors.**
 | `GATE_X402_FACILITATOR_URL` | unset | Required with payment requirements: the x402 facilitator that verifies and settles each payment |
 | `GATE_RULES` | 10 reads a day, 100 with a record | The catalog's and upstream's [rules](docs/console.md#rules) as JSON. A console can only tighten them |
 | `GATE_CONSOLE_URL`, `GATE_CONSOLE_CODE` | unset | [Connect a console](docs/console.md#connect). The code is used once |
-| `GATE_CONSOLE_HALTS` | enforce | `watch`: a console halt does not block while the gate only watches |
+| `GATE_CONSOLE_HALTS` | `enforce` | `watch`: a console halt does not block while the gate only watches |
 | `GATE_UPSTREAM_URL` | unset | [A read-only service behind the gate](docs/console.md#put-the-gate-in-front-of-your-own-service) |
 | `GATE_UPSTREAM_PATH`, `GATE_UPSTREAM_AUTH` | `/api/`, unset | Its path prefix on the gate, and the `Authorization` value the gate sends it |
 | `GATE_UPSTREAM_TIMEOUT_SECONDS`, `GATE_UPSTREAM_MAX_BYTES` | `30`, 32 MiB | Limits for one answer |

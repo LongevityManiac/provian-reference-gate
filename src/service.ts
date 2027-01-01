@@ -119,9 +119,11 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
         if (req.method !== 'GET' && req.method !== 'HEAD') { res.setHeader('allow', 'GET, HEAD'); json(res, 405, { error: 'GET and HEAD only' }); return; }
         const to = upstream.target(url);
         if (!to) { json(res, 400, { error: 'bad path' }); return; }
+        const left = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) left.abort(); });
         await o.refreshFeed?.();
         const r = await o.catalog.read({ method: req.method, authority: req.headers.host ?? '', path: url.pathname,
-          query: url.search.slice(1), headers: req.headers }, { route: upstream.path, open: id => upstream.open(req, to, id) });
+          query: url.search.slice(1), headers: req.headers }, { route: upstream.path, gone: left.signal, open: id => upstream.open(req, to, id, left.signal) });
         if (r.answer) await upstream.send(r.answer, res);
         else json(res, r.status, r.body);
         return;

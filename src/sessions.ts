@@ -186,14 +186,18 @@ export class SessionRegistry {
     return this.setHalt({ source: 'operator', target, halted, version, at: now });
   }
 
-  /** Apply a console's halts and lifts. Returns why they are refused, with nothing applied, or null. */
-  async consoleHalts(halts: readonly { target: string; halted: boolean; version: number }[], now: number): Promise<string | null> {
+  /** Apply a console's halts and lifts, or return why some are refused. Then the good halts still apply
+   *  and the lifts do not. `lifts`: whether the rest of the document was accepted. */
+  async consoleHalts(halts: readonly { target: string; halted: boolean; version: number }[], now: number, lifts: boolean): Promise<string | null> {
     const held = await Promise.all(halts.map(h => this.store.getSessionRecord(this.haltKey('console', h.target), 0)));
     const due = halts.filter((h, i) => (held[i]?.version ?? -1) < h.version);
-    if (halts.some((h, i) => !due.includes(h) && !(isRecord(held[i]!.value) && held[i]!.value.halted === h.halted))) return 'halt_version_reused';
-    if (await this.anyDevice(due.map(h => h.target))) return 'target_is_a_device';
-    await Promise.all(due.map(h => this.setHalt({ source: 'console', target: h.target, halted: h.halted, version: h.version, at: now })));
-    return null;
+    const reused = halts.some((h, i) => !due.includes(h) && !(isRecord(held[i]!.value) && held[i]!.value.halted === h.halted));
+    // A target accepted once stays accepted, so that it can be lifted.
+    const devices = await this.devicesAmong(halts.filter((h, i) => !held[i]).map(h => h.target));
+    const why = reused ? 'halt_version_reused' : devices.length ? 'target_is_a_device' : null;
+    await Promise.all(due.filter(h => !devices.includes(h.target) && (h.halted || (lifts && !why)))
+      .map(h => this.setHalt({ source: 'console', target: h.target, halted: h.halted, version: h.version, at: now })));
+    return why;
   }
 
   /** The console halt on any of these, unless it is only to be recorded while watching. */
@@ -207,8 +211,9 @@ export class SessionRegistry {
   async rememberDevice(ref: string): Promise<void> {
     await this.store.putSessionRecord(JSON.stringify(['device', ref]), { version: 1, forget_after: Number.MAX_SAFE_INTEGER, value: true });
   }
-  async anyDevice(targets: readonly string[]): Promise<boolean> {
-    return (await Promise.all(targets.map(t => this.store.getSessionRecord(JSON.stringify(['device', t]), 0)))).some(Boolean);
+  async devicesAmong(targets: readonly string[]): Promise<string[]> {
+    const known = await Promise.all(targets.map(t => this.store.getSessionRecord(JSON.stringify(['device', t]), 0)));
+    return targets.filter((_, i) => known[i]);
   }
 
   private async haltReason(source: HaltEvent['source'], target: string, opened?: number): Promise<string | null> {

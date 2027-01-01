@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createMemorySeenStore } from '@provian/agent-sdk';
 import { authorizeRequest } from '../challenge-response.js';
 import { consoleUrl, disconnectConsole } from '../console.js';
@@ -10,7 +11,8 @@ import { generateGateKey } from '../gate.js';
 import { applyCommand, haltCommand } from '../operator.js';
 import { isTarget, localRules, parseRules, tighten, type EffectiveRules } from '../rules.js';
 import { generateRequestKey } from '../http-signature.js';
-import { bot, catalogPolicy, DOMAIN, HANDLE, rig, signed, unsigned } from './console-rig.js';
+import { createMemoryGateStateStore } from '../state-store.js';
+import { bot, catalogPolicy, DOMAIN, HANDLE, rig, signed, unsigned, wire } from './console-rig.js';
 import { ExampleConsole } from '../examples/console.js';
 
 /** Re-sign the console's answer with changes, as the console itself or as someone else. */
@@ -129,10 +131,10 @@ test('a console halt blocks a gate that only watches, on every route; a local op
       const r = await g.catalog.read(signed());
       assert.deepEqual([r.status, r.body.would_have, r.body.reason], haltsWatch ? [200, 'block', 'console_halted_watch'] : [403, 'block', 'console_halted']);
       assert.equal('items' in r.body, haltsWatch);
-      const decision = await g.gate.decide(catalogPolicy, proof, { requestKeyThumbprint: bot.thumbprint });
+      const decision = await g.gate.decide(g.catalog.policy, proof, { requestKeyThumbprint: bot.thumbprint });
       assert.equal(decision.decision, haltsWatch ? 'allow' : 'block');
       // The signed resource, for a caller that had a window and for one that never did.
-      const resource = async (r: typeof g) => (await authorizeRequest(r.gate, catalogPolicy, signed('/gates/catalog/resource'), { nonceStore: createMemorySeenStore() })).outcome;
+      const resource = async (r: typeof g) => (await authorizeRequest(r.gate, r.catalog.policy, signed('/gates/catalog/resource'), { nonceStore: createMemorySeenStore() })).outcome;
       assert.equal(await resource(g), haltsWatch ? 'admit' : 'respond');
       // Without a window the gate has only the key to go by.
       if (target === HANDLE) continue;
@@ -250,6 +252,7 @@ test('receipts and halts reach the console once; a console that hangs never dela
   await g.client.sync();
   const read = await g.catalog.read(signed());
   await g.tell({ halts: [{ target: HANDLE, halted: true }] });
+  while (g.row().events.size < 2) await sleep(20);
   const events = [...g.row().events.values()];
   assert.ok(events.some(e => 'https://' + DOMAIN + '/receipts/' + e.id === read.body.receipt_url && e.decision === 'allow'));
   assert.ok(events.some(e => e.source === 'console' && e.target === HANDLE && e.halted === true && e.gate === DOMAIN));
@@ -268,9 +271,9 @@ test('receipts and halts reach the console once; a console that hangs never dela
   for (let i = 0; i < 10_003; i++) full.client.record({ event: 'halt', gate: DOMAIN, source: 'operator', target: HANDLE, halted: true, version: i, at: 1 });
   full.net.state = 'up';
   await full.client.sync();
-  await full.client.sync();
+  // Events follow the sync without holding it up.
+  while (full.row().events.size < 10_000) await sleep(20);
   assert.equal(full.row().seen?.dropped_events, 3);
-  assert.equal(full.row().events.size, 10_000);
   full.client.stop();
   g.client.stop();
 });
@@ -355,4 +358,176 @@ test('the console address is https, or this machine', () => {
   assert.equal(consoleUrl('https://console.example/v1/'), 'https://console.example/v1');
   assert.equal(consoleUrl('http://127.0.0.1:8099'), 'http://127.0.0.1:8099');
   for (const bad of ['http://console.example', 'https://user:pass@console.example', 'https://console.example/?a=b']) assert.throws(() => consoleUrl(bad), /GATE_CONSOLE_URL/);
+});
+
+test('a halted caller cannot pass a watching gate by adding a presentation, junk or used', async () => {
+  const requestKey = Buffer.from(JSON.stringify(bot.publicJwk)).toString('base64url');
+  for (const target of [bot.thumbprint, HANDLE]) {
+    const g = await rig({ watch: true });
+    await g.client.sync();
+    // The gate knows the handle from an open window. It needs none to know the key.
+    if (target === HANDLE) assert.equal((await g.catalog.read(signed())).status, 200);
+    const send = async (token: string) => (await authorizeRequest(g.gate, g.catalog.policy, signed('/gates/catalog/resource', {
+      headers: { 'provian-presentation': token, 'provian-request-key': requestKey } }), { nonceStore: createMemorySeenStore() })).outcome;
+    const used = await g.token();
+    await g.gate.decide(g.catalog.policy, used, { requestKeyThumbprint: bot.thumbprint });
+    assert.equal(await send('junk'), 'admit');
+    await g.tell({ halts: [{ target, halted: true }] });
+    assert.deepEqual([await send('junk'), await send(used)], ['respond', 'respond'], target);
+  }
+});
+
+test('a watching gate that cannot read its store does not admit a halted caller', async () => {
+  const inner = createMemoryGateStateStore();
+  let failures = 0;
+  const state = { ...inner, getSessionRecord: async (key: string, now: number) => {
+    if (key.includes('console:0') && failures > 0) { failures--; throw new Error('storage unavailable'); }
+    return inner.getSessionRecord(key, now);
+  } };
+  const g = await rig({ watch: true, state });
+  await g.client.sync();
+  // A caller that is not halted is still let through after one failed read.
+  failures = 1;
+  const passed = await g.catalog.read(signed());
+  assert.deepEqual([passed.status, passed.body.reason], [200, 'verification_unavailable']);
+  // So is one whose own host fails. That is no failure of the gate's store.
+  const bindings = g.catalog['bindings'];
+  const { lookup } = bindings;
+  bindings.lookup = async () => { throw new Error('cut off'); };
+  assert.equal((await g.catalog.read(signed())).status, 200);
+  bindings.lookup = lookup;
+  for (const target of [bot.thumbprint, HANDLE]) {
+    await g.tell({ halts: [{ target, halted: true }] });
+    failures = 1;
+    const once = await g.catalog.read(signed());
+    assert.deepEqual([once.status, once.body.reason], [403, 'console_halted']);
+    // The same when the nonce store fails after the signature verified.
+    const { claim } = g.nonces;
+    g.nonces.claim = async () => { g.nonces.claim = claim; throw new Error('storage unavailable'); };
+    assert.equal((await g.catalog.read(signed())).body.reason, 'console_halted');
+    failures = Infinity;
+    const down = await g.catalog.read(signed());
+    assert.deepEqual([down.status, down.body.decision, 'items' in down.body], [503, 'block', false]);
+    failures = 0;
+    await g.tell({ halts: [{ target, halted: false }] });
+  }
+});
+
+test('a console that is slow to take events delays neither a halt nor a request', async () => {
+  const app = new ExampleConsole();
+  const { fetchFn } = wire(app);
+  let hang = false;
+  const g = await rig({ app, watch: true, fetchFn: (async (url: string, init: RequestInit) => {
+    if (hang && url.endsWith('/events')) await sleep(3000);
+    return fetchFn(url, init);
+  }) as unknown as typeof fetch });
+  await g.client.sync();
+  hang = true;
+  for (let i = 0; i < 300; i++) g.client.record({ event: 'halt', gate: DOMAIN, source: 'operator', target: HANDLE, halted: false, version: i, at: 1 });
+  const started = Date.now();
+  await g.client.sync();
+  await g.tell({ halts: [{ target: bot.thumbprint, halted: true }] });
+  assert.equal((await g.catalog.read(signed())).status, 403);
+  assert.ok(Date.now() - started < 1500, `${Date.now() - started} ms`);
+  hang = false;
+  g.client.stop();
+});
+
+test('only a real pause makes a request wait, and then every request that arrives meanwhile', async t => {
+  const g = await rig();
+  await g.client.sync();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const open = setInterval(() => undefined, 1000);
+  t.after(() => clearInterval(open));
+  const wait = async () => { const from = performance.now(); await g.client.refresh(); return performance.now() - from; };
+  g.net.state = 'hang';
+  void g.client.sync();
+  // The console hangs for six seconds and the next poll is due five later.
+  t.mock.timers.tick(11_000);
+  assert.ok(await wait() < 500);
+  t.mock.timers.tick(30_000);
+  const waits = await Promise.all([wait(), wait()]);
+  assert.ok(waits.every(w => w >= 900 && w < 2000), String(waits));
+  // The same when no round was under way.
+  const idle = await rig();
+  await idle.client.sync();
+  idle.net.state = 'hang';
+  t.mock.timers.tick(30_000);
+  const both = await Promise.all([1, 2].map(async () => { const from = performance.now(); await idle.client.refresh(); return performance.now() - from; }));
+  assert.ok(both.every(w => w >= 900 && w < 2000), String(both));
+});
+
+test('a new halt is applied beside a target accepted earlier, and beside rules or targets that are refused', async () => {
+  const device = 'D'.repeat(43);
+  const g = await rig({ watch: true });
+  await g.client.sync();
+  await g.tell({ rules: { blocked: [device] }, halts: [{ target: device, halted: true }] });
+  assert.deepEqual(g.client.rules.blocked, [device]);
+  await g.gate.decide(g.catalog.policy, await g.token({}, { device: { bound: true, scheme: 'tpm2_quote', non_exportability: 'attested',
+    device_ref: device, continuity_days: 1, witnessed_share_bps: 1, bound_via: 'registration' } }));
+  await g.tell({ halts: [{ target: bot.thumbprint, halted: true }, { target: device, halted: false }] });
+  await g.client.sync();
+  assert.equal(g.row().seen?.problem, undefined);
+  assert.equal((await g.catalog.read(signed())).status, 403);
+
+  const bad: [string, Parameters<typeof g.tell>[0]][] = [
+    ['rules_malformed', { rules: { mode: 'enforce', later: true } as object }],
+    ['target_is_a_device', { rules: { mode: 'enforce', blocked: [device] } }],
+    ['target_is_a_device', { halts: [{ target: device, halted: true }] }],
+  ];
+  for (const [problem, change] of bad) {
+    const h = await rig({ watch: true });
+    await h.client.sync();
+    await h.sessions.rememberDevice(device);
+    await h.tell({ rules: { limits: { signed_per_day: 7 } }, halts: [{ target: HANDLE, halted: true }] });
+    await h.tell({ ...change, halts: [...change.halts ?? [], { target: HANDLE, halted: false }, { target: bot.thumbprint, halted: true }] });
+    await h.client.sync();
+    assert.deepEqual([h.row().seen?.problem, h.row().seen?.version_applied], [problem, 2]);
+    assert.deepEqual([h.client.rules.mode, h.client.rules.limits.signed_per_day], ['watch', 7]);
+    // The halt applies at once. The lift waits for a document the gate accepts.
+    const reasons = (key: string | null, handle: string | null) => h.sessions.refusalsFor(handle, null, 0, key);
+    assert.deepEqual([await reasons(bot.thumbprint, null), await reasons(null, HANDLE)], [['console_halted'], ['console_halted']]);
+    h.row().halts.delete(device);
+    await h.tell({ rules: {} });
+    assert.deepEqual([await reasons(bot.thumbprint, null), await reasons(null, HANDLE)], [['console_halted'], []]);
+  }
+  // A document that is not newer applies nothing.
+  const old = await rig({ watch: true });
+  await old.client.sync();
+  await old.tell({});
+  old.net.tamper = resign(old.app.key, { version: 1, rules: { later: true }, halts: [{ target: bot.thumbprint, halted: true, version: 1 }] });
+  await old.client.sync();
+  assert.equal((await old.catalog.read(signed())).status, 200);
+});
+
+test('no code that was ever used enrols again', async () => {
+  const app = new ExampleConsole();
+  const [first, second] = [app.newCode(), app.newCode()];
+  const g = await rig({ app, code: first });
+  await g.client.sync();
+  const again = (code: string) => rig({ app, code, state: g.state, key: g.key });
+  await disconnectConsole(g.state);
+  const next = await again(second);
+  await next.client.sync();
+  assert.deepEqual(next.net.calls.slice(0, 2), ['/enrol', '/sync']);
+  await disconnectConsole(g.state);
+  for (const code of [first, second]) {
+    const r = await again(code);
+    await r.client.sync();
+    assert.deepEqual(r.net.calls, []);
+  }
+});
+
+test('a changed limit keeps the record a caller already presented', async () => {
+  const g = await rig();
+  await g.client.sync();
+  const r = await g.catalog.read(signed('/catalog', { headers: { 'provian-presentation': await g.token() } }));
+  assert.equal(r.body.limit, 100);
+  for (const limit of [99, 98]) {
+    await g.tell({ rules: { limits: { record_per_day: limit } } });
+    assert.equal((await g.catalog.read(signed())).body.limit, limit);
+  }
+  // A changed threshold asks again.
+  await g.tell({ rules: { record: { min_acts: 26 } } });
+  assert.equal((await g.catalog.read(signed())).body.limit, 10);
 });

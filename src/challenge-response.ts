@@ -212,6 +212,11 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
     const presented = presentedRequestKey(req, token);
     const sig = await verifyRequestSignature(req, { nowSeconds: now, nonceStore: o.nonceStore, resolveKey: () => presented });
     if (!sig.ok) return refuse(401, sig.reason);
+    // A console halt stands before the presentation is read: what a caller sends cannot lift it.
+    if (gate.sessions.console) {
+      const known = await gate.sessions.find(keyid, policy.slug, now, policyFingerprint);
+      if (await gate.sessions.consoleHalt(keyid) || (!known.ok && known.reason === CONSOLE_HALTED)) return refuse(403, CONSOLE_HALTED);
+    }
     // The signature verified under the presented key, whose thumbprint is the keyid. A token this gate
     // already decided (its app delivered it to the challenge's return address, or it was sent here
     // before) is not decided again — that would refuse it as already used. Its recorded decision

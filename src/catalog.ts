@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PresentationSeenStore } from '@provian/agent-sdk';
-import { AgentBindings } from './agent-binding.js';
+import { AgentBindings, type AgentBinding } from './agent-binding.js';
 import { canonicalJson, isRecord } from './canonical.js';
 import { definePolicy } from './policy.js';
 import { requestHeader, type SignedRequest } from './http-signature.js';
@@ -43,11 +43,16 @@ export interface CatalogOptions {
   directory?: (url: URL) => Promise<Response>;
   work?: WorkRequirement;
   webOnly?: boolean;
-  /** The rules as they stand now. Default: 10 reads, 100 with a record. */
+  /** The rules as they stand now, when they can differ from 10 reads and 100 with a record. */
   rules?: () => EffectiveRules;
 }
 /** Serve the operator's own service instead of the sample items. */
-export interface CatalogForward { route: string; open(receipt: string): Promise<Forwarded> }
+export interface CatalogForward {
+  route: string;
+  /** Fires when the caller leaves. */
+  gone: AbortSignal;
+  open(receipt: string): Promise<Forwarded>;
+}
 
 const items = [{ id: '01', name: 'Granite' }, { id: '02', name: 'Quartz' }, { id: '03', name: 'Slate' }];
 type Verified = Extract<BotAuth, { ok: true }>;
@@ -63,12 +68,12 @@ export class Catalog {
 
   private get rules(): EffectiveRules { return this.o.rules?.() ?? DEFAULT_RULES; }
 
-  /** The policy with the thresholds in force. A changed limit keeps the grants made under it. */
+  /** The policy with the thresholds in force. It does not name the limits, so changing one keeps the
+   *  grants already made. */
   get policy(): GatePolicy {
     const base = this.o.policy ?? catalogPolicy;
-    const { limits, record } = this.rules;
-    if (canonicalJson({ limits, record }) === canonicalJson(DEFAULT_RULES)) return base;
-    const { min_active_days: days, min_acts: acts } = record;
+    if (!this.o.rules) return base;
+    const { min_active_days: days, min_acts: acts } = this.rules.record;
     const least: Record<string, number> = { 'continuity.active_days': days, 'money.witnessed_financial': acts };
     const predicates = base.predicates.map(p => least[p.field] === undefined ? p : { ...p, threshold: least[p.field]! });
     if (!this.derived || canonicalJson(this.derived.predicates) !== canonicalJson(predicates)) this.derived = { ...base, predicates,
@@ -111,12 +116,22 @@ export class Catalog {
     if (req.authority.toLowerCase().replace(/:443$/, '') === gate.domain)
       auth = await verifyWebBotAuth(req, nonces, this.o.directory, () => gate.nowSeconds());
     let result: { status: number; reason: string; limit?: number; used?: number; session?: string; record?: boolean };
+    let statement: AgentBinding | null = null;
+    let haltUnknown = false;
     try {
-      result = auth.ok ? await this.evaluate(req, auth, ask) : this.mayBeUnsigned(req) ? { status: 200, reason: 'unsigned' }
+      if (auth.ok && !webOnly) statement = await this.bindings.lookup(auth.origin, auth.keyid);
+      result = auth.ok ? await this.evaluate(req, auth, statement, ask, forward?.gone) : this.mayBeUnsigned(req) ? { status: 200, reason: 'unsigned' }
         : { status: 401, reason: auth.reason };
     } catch { result = { status: 503, reason: 'verification_unavailable' }; }
+    // Watching lets a failed check through, so ask once more whether this caller is halted.
+    if (monitor && gate.sessions.console && auth.keyid && auth.origin && /_unavailable$/.test(result.reason)) try {
+      if (!webOnly) statement ??= await this.bindings.lookup(auth.origin, auth.keyid).catch(() => null);
+      const prior = (await this.o.state.getSessionRecord('catalog-binding:' + auth.keyid, gate.nowSeconds()))?.value;
+      const halt = await gate.sessions.consoleHalt(auth.keyid, statement?.handle, typeof prior === 'string' ? prior : null);
+      if (halt) result = { status: 403, reason: halt };
+    } catch { haltUnknown = !gate.sessions.console.watch; }
     const { status, record, ...detail } = result;
-    const allowed = status === 200 || (monitor && result.reason !== CONSOLE_HALTED);
+    const allowed = status === 200 || (monitor && result.reason !== CONSOLE_HALTED && !haltUnknown);
     const answer = allowed ? await ask?.() : undefined;
     if (!allowed) void asked?.then(a => a?.body.destroy());
     const decision: PublicDecision = {
@@ -141,7 +156,7 @@ export class Catalog {
       !['signature', 'signature-input', 'signature-agent', 'provian-presentation'].some(h => requestHeader(req, h));
   }
 
-  private async evaluate(req: SignedRequest, bot: Verified, ask?: () => Promise<Forwarded | null>) {
+  private async evaluate(req: SignedRequest, bot: Verified, statement: AgentBinding | null, ask?: () => Promise<Forwarded | null>, gone?: AbortSignal) {
     const { gate, state, work } = this.o;
     const { keyid, key } = bot;
     const now = gate.nowSeconds();
@@ -153,7 +168,6 @@ export class Catalog {
     const day = Math.floor(now / 86400);
     const binding = 'catalog-binding:' + keyid;
     const grant = JSON.stringify(['catalog-grant', fingerprint, day, keyid]);
-    const statement = this.o.webOnly ? null : await this.bindings.lookup(bot.origin, keyid);
     const prior = await state.getSessionRecord(binding, now);
     const deny = (reason: string) => ({ status: 403, reason });
     const refusal = async (reason: string) => ({
@@ -251,9 +265,10 @@ export class Catalog {
     const spent = { status: 429, reason: 'daily_limit', limit, used: limit, record };
     if (ask) {
       // Read the upstream before spending anything, so its failure costs neither a read nor a presentation.
+      // A caller that leaves while it works is charged, or leaving early would be free.
       if (await this.used(mode + ':' + keyid, now) >= limit) return spent;
       const answer = await ask();
-      if (!answer || answer.status >= 500) return admitted;
+      if (!gone?.aborted && (!answer || answer.status >= 500)) return admitted;
     }
     // Standing may have changed while the verifier waited for the relay, Base or the upstream.
     const checkedAt = gate.nowSeconds();
