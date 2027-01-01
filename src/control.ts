@@ -1,5 +1,7 @@
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { readEnv, gateStores } from './config.js';
+import { disconnectConsole } from './console.js';
 import { haltCommand } from './operator.js';
 import { publicHttps } from './public-https.js';
 
@@ -15,4 +17,9 @@ if (action === 'init' && file) {
   });
   if (!response.ok) throw new Error('Halt command refused: ' + response.status);
   console.log(await response.text());
-} else throw new Error('Use init <key-file> or halt|resume <key-file> <gate-host> <keyid-or-standing-handle>');
+} else if (action === 'disconnect') {
+  // Run with the gate's own environment: it writes to the gate's state store.
+  const { dataDir, stateUrl } = readEnv();
+  console.log(await disconnectConsole(gateStores(dataDir, stateUrl).state)
+    ? 'Disconnected. The console\'s rules and halts no longer apply.' : 'No console is connected.');
+} else throw new Error('Use disconnect, init <key-file> or halt|resume <key-file> <gate-host> <keyid-or-standing-handle>');

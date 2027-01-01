@@ -8,6 +8,8 @@ import { isRecord } from './canonical.js';
 import { createMemoryGateStateStore, GateStateError, type GateStateStore } from './state-store.js';
 
 const EXPIRED_WINDOW_RETENTION_SECONDS = 60;
+/** The one refusal that also stops a gate that is only watching: a console halt is a deliberate act. */
+export const CONSOLE_HALTED = 'console_halted';
 
 export interface SessionWindow {
   readonly thumbprint: string;
@@ -28,7 +30,7 @@ export type FeedHealth =
 
 export type WindowRefusal =
   | 'session_none' | 'session_expired' | 'session_rerun_required' | 'session_feed_stale' | 'session_feed_broken'
-  | 'session_feed_absent';
+  | 'session_feed_absent' | typeof CONSOLE_HALTED;
 
 export interface SessionRegistryOptions {
   readonly onHalt?: (event: HaltEvent) => Promise<void>;
@@ -46,7 +48,7 @@ export interface SessionRegistryOptions {
 export type FeedEventKind = 'key_rotated' | 'device_revoked' | 'adverse_event' | 'adverse_outcome' | 'outcome_withdrawn' | 'owner_halted' | 'owner_lifted';
 
 export interface HaltEvent {
-  source: 'owner' | 'operator';
+  source: 'owner' | 'operator' | 'console';
   target: string;
   halted: boolean;
   version: number;
@@ -61,6 +63,9 @@ export class SessionRegistry {
   private readonly maxHeadAgeSeconds: number;
   private readonly store: GateStateStore;
   private health: FeedHealth = { state: 'none' };
+  /** Set while a console is connected. Its halts are kept per epoch, so a local disconnect drops them
+   *  all. `watch`: they only block while the gate enforces. */
+  console: { readonly epoch: number; readonly watch: boolean } | null = null;
 
   constructor(o: SessionRegistryOptions = {}) {
     const ttl = o.ttlSeconds ?? 900;
@@ -149,15 +154,19 @@ export class SessionRegistry {
       w.policy === 'catalog' ? this.store.getSessionRecord('catalog-binding:' + w.thumbprint, now) : null,
     ]);
     if (binding && binding.value !== w.handle) return 'session_none';
-    if (ended.length > 0) return 'session_none';
+    if (ended.length > 0) return ended.includes(CONSOLE_HALTED) ? CONSOLE_HALTED : 'session_none';
     if (rerun === null) return null;
     if (typeof rerun.value !== 'number' || !Number.isSafeInteger(rerun.value)) throw new GateStateError('a session invalidation is malformed');
     return rerun.value >= w.opened_at ? 'session_rerun_required' : null;
   }
 
+  private haltKey(source: HaltEvent['source'], target: string): string {
+    return JSON.stringify(['halt', source === 'console' ? 'console:' + (this.console?.epoch ?? 0) : source, target]);
+  }
+
   /** An operator cannot clear an owner halt, nor can a later lift revive old windows. */
   private async setHalt(event: HaltEvent, notify = true): Promise<boolean> {
-    const key = JSON.stringify(['halt', event.source, event.target]);
+    const key = this.haltKey(event.source, event.target);
     const current = await this.store.getSessionRecord(key, 0);
     if (current && current.version >= event.version) return false;
     await this.store.putSessionRecord(key, { version: event.version, forget_after: Number.MAX_SAFE_INTEGER, value: event });
@@ -177,13 +186,39 @@ export class SessionRegistry {
     return this.setHalt({ source: 'operator', target, halted, version, at: now });
   }
 
-  private async haltReason(source: 'owner' | 'operator', target: string, opened?: number): Promise<string | null> {
-    const record = await this.store.getSessionRecord(JSON.stringify(['halt', source, target]), 0);
+  /** Apply a console's halts and lifts. Returns why they are refused, with nothing applied, or null. */
+  async consoleHalts(halts: readonly { target: string; halted: boolean; version: number }[], now: number): Promise<string | null> {
+    const held = await Promise.all(halts.map(h => this.store.getSessionRecord(this.haltKey('console', h.target), 0)));
+    const due = halts.filter((h, i) => (held[i]?.version ?? -1) < h.version);
+    if (halts.some((h, i) => !due.includes(h) && !(isRecord(held[i]!.value) && held[i]!.value.halted === h.halted))) return 'halt_version_reused';
+    if (await this.anyDevice(due.map(h => h.target))) return 'target_is_a_device';
+    await Promise.all(due.map(h => this.setHalt({ source: 'console', target: h.target, halted: h.halted, version: h.version, at: now })));
+    return null;
+  }
+
+  /** The console halt on any of these, unless it is only to be recorded while watching. */
+  async consoleHalt(...targets: readonly (string | null | undefined)[]): Promise<string | null> {
+    if (!this.console || this.console.watch) return null;
+    for (const target of targets) if (target && await this.haltReason('console', target)) return CONSOLE_HALTED;
+    return null;
+  }
+
+  /** A device reference looks exactly like a standing handle, so remember the ones presented here. */
+  async rememberDevice(ref: string): Promise<void> {
+    await this.store.putSessionRecord(JSON.stringify(['device', ref]), { version: 1, forget_after: Number.MAX_SAFE_INTEGER, value: true });
+  }
+  async anyDevice(targets: readonly string[]): Promise<boolean> {
+    return (await Promise.all(targets.map(t => this.store.getSessionRecord(JSON.stringify(['device', t]), 0)))).some(Boolean);
+  }
+
+  private async haltReason(source: HaltEvent['source'], target: string, opened?: number): Promise<string | null> {
+    const record = await this.store.getSessionRecord(this.haltKey(source, target), 0);
     if (!record) return null;
     const e = record.value;
     if (!isRecord(e) || e.target !== target || e.source !== source || typeof e.halted !== 'boolean' ||
         typeof e.at !== 'number' || !Number.isSafeInteger(e.at)) throw new GateStateError('invalid halt record');
-    if (e.halted) return source === 'owner' ? 'presenter_halted' : 'operator_halted';
+    if (e.halted) return source === 'owner' ? 'presenter_halted' : source === 'operator' ? 'operator_halted'
+      : this.console?.watch ? 'console_halted_watch' : CONSOLE_HALTED;
     return opened !== undefined && opened <= e.at ? 'session_ended' : null;
   }
 
@@ -239,14 +274,16 @@ export class SessionRegistry {
 
   /** Named refusals for a fresh presentation after its handle rotated or its device was revoked. */
   async refusalsFor(handle: string | null, deviceRef: string | null, now: number, key?: string | null, opened?: number): Promise<string[]> {
-    const [rotation, revocation, owner, operator, localKey, statement] = await Promise.all([
+    const [rotation, revocation, owner, operator, localKey, statement, remote, remoteKey] = await Promise.all([
       handle && this.store.getSessionRecord(JSON.stringify(['rotation', handle]), now),
       deviceRef && this.store.getSessionRecord(JSON.stringify(['revocation', deviceRef]), now),
       handle && this.haltReason('owner', handle, opened),
       handle && this.haltReason('operator', handle, opened),
       key && this.haltReason('operator', key, opened),
       handle && this.bindingStop(handle, now, opened),
+      this.console && handle && this.haltReason('console', handle, opened),
+      this.console && key && this.haltReason('console', key, opened),
     ]);
-    return [...new Set([owner, operator, localKey, statement].filter((r): r is string => !!r)), ...(rotation ? ['standing_handle_rotated'] : []), ...(revocation ? ['device_revoked'] : [])];
+    return [...new Set([remote, remoteKey, owner, operator, localKey, statement].filter((r): r is string => !!r)), ...(rotation ? ['standing_handle_rotated'] : []), ...(revocation ? ['device_revoked'] : [])];
   }
 }

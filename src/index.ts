@@ -110,7 +110,16 @@ export { disclosureMessage, type Disclosure, type RuntimeTurn, presenterCommitme
 export { Catalog, catalogPolicy, type WorkRequirement, type CatalogOptions } from './catalog.js';
 export { verifyWebBotAuth, directoryKey, DIRECTORY_PATH, DIRECTORY_TYPE } from './web-bot-auth.js';
 export { PublicReceipts, checkReceipt, type PublicDecision } from './public-receipt.js';
-export { eventStream, type GateEvent } from './events.js';
+export { eventStream, type GateEvent, type EventSink } from './events.js';
+
+// A console (docs/console.md): the gate's side, and what a console needs to check and sign.
+export { GateConsole, disconnectConsole, type GateConsoleOptions } from './console.js';
+export {
+  CONSOLE_TYP, verifyEnrol, verifySync, verifyEvents, verifyEvent, verifyEnrolled, verifyDocument, signConsoleMessage,
+  type ConsoleJwk, type ConsoleDocument, type ConsoleHalt, type EnrolRequest, type EnrolAnswer, type SyncRequest, type EventBatch,
+} from './console-protocol.js';
+export { parseRules, localRules, isTarget, type GateRules, type EffectiveRules } from './rules.js';
+export { Upstream, upstreamFromEnv, DECISION_HEADER } from './upstream.js';
 export { haltCommand, applyCommand } from './operator.js';
 export { checkWorkReceipt, requireWorkReceipt, decideWork, type WorkPolicy, type WorkResult } from './work-receipt.js';
 export { AgentBindings, AGENT_BINDING_PATH, type AgentBinding } from './agent-binding.js';

@@ -14,6 +14,7 @@
  *                                              decision once the presenter's app sends the token
  *   ANY  /gates/<policy>/resource              the request-signed flow: 401/402 with a challenge,
  *                                              then a request-bound presentation, then a bound window
+ *   GET, HEAD <GATE_UPSTREAM_PATH>…            the operator's own read-only service, under the catalog's rules
  *
  * A state store or admission log that cannot be read or written answers 503: nothing is admitted.
  */
@@ -32,6 +33,7 @@ import { applyCommand } from './operator.js';
 import { DIRECTORY_PATH, DIRECTORY_TYPE, directoryKey } from './web-bot-auth.js';
 import { receiptPage, type PublicReceipts } from './public-receipt.js';
 import type { Catalog } from './catalog.js';
+import type { Upstream } from './upstream.js';
 import type { Ed25519PublicJwk, SignedRequest } from './http-signature.js';
 
 // The SDK accepts 24 MiB evidence files. Allow room for a presentation alongside one.
@@ -42,6 +44,7 @@ export interface GateServiceOptions {
   readonly gate: Gate;
   readonly catalog?: Catalog;
   readonly receipts?: PublicReceipts;
+  readonly upstream?: Upstream;
   readonly workChecks?: { rpcUrl: string | undefined };
   readonly operator?: Ed25519PublicJwk | null;
   readonly refreshFeed?: () => Promise<void>;
@@ -111,6 +114,18 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
         json(res, 200, gate.wellKnownDocument());
         return;
       }
+      if (o.catalog && o.upstream && url.pathname.startsWith(o.upstream.path)) {
+        const { upstream } = o;
+        if (req.method !== 'GET' && req.method !== 'HEAD') { res.setHeader('allow', 'GET, HEAD'); json(res, 405, { error: 'GET and HEAD only' }); return; }
+        const to = upstream.target(url);
+        if (!to) { json(res, 400, { error: 'bad path' }); return; }
+        await o.refreshFeed?.();
+        const r = await o.catalog.read({ method: req.method, authority: req.headers.host ?? '', path: url.pathname,
+          query: url.search.slice(1), headers: req.headers }, { route: upstream.path, open: id => upstream.open(req, to, id) });
+        if (r.answer) await upstream.send(r.answer, res);
+        else json(res, r.status, r.body);
+        return;
+      }
       if (o.catalog && o.receipts) {
         if (req.method === 'POST' && o.workChecks && (url.pathname === '/work/required' || url.pathname === '/work/approved')) {
           const body = await readBody(req, WORK_BYTES);
@@ -164,6 +179,7 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
           relay: gate.relayUrl,
           ...(o.workChecks ? { work: { required: 'POST /work/required', approved: 'POST /work/approved' } } : {}),
           ...(o.catalog ? { catalog: '/catalog', ...(!policies.catalog ? {} : { upgrade: '/catalog?limit=100' }), receipts: '/receipts/{id}.json' } : {}),
+          ...(o.upstream ? { upstream: o.upstream.path } : {}),
           policies: Object.values(policies).map((p) => ({
             slug: p.slug, name: p.name, action: p.action, description: p.description, predicates: p.predicates,
             ...(p.disclosures && p.disclosures.length > 0 ? { disclosures: p.disclosures } : {}),
@@ -253,6 +269,7 @@ export function createGateService(o: GateServiceOptions): (req: IncomingMessage,
       }
       json(res, 404, { error: 'not found' });
     } catch (err) {
+      if (res.headersSent) { res.destroy(); return; }
       const unavailable = err instanceof AdmissionLogError || err instanceof GateStateError;
       json(res, unavailable ? 503 : 400, { error: err instanceof Error ? err.message : 'bad request' });
     }

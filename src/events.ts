@@ -1,11 +1,12 @@
 import { publicHttps } from './public-https.js';
 import type { HaltEvent } from './sessions.js';
 
-export type GateEvent = ({ event: 'halt' } & HaltEvent) | {
+export type GateEvent = ({ event: 'halt'; gate: string } & HaltEvent) | {
   event: 'decision'; gate: string; at: number; policy: string; decision: string;
   would_have: string; reason: string; keyid: string | null; receipt_url: string;
 };
-export type EventSink = (event: GateEvent) => Promise<void>;
+/** `jws` is the signed receipt of a decision. */
+export type EventSink = (event: GateEvent, jws?: string) => Promise<void>;
 
 /** Send only structured decision metadata, never a request, presentation, or work record. */
 export function eventStream(env: NodeJS.ProcessEnv, post = publicHttps): EventSink {

@@ -1,0 +1,358 @@
+/** The console protocol, client and rules. Every refusal sits beside the thing it would otherwise allow. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createMemorySeenStore } from '@provian/agent-sdk';
+import { authorizeRequest } from '../challenge-response.js';
+import { consoleUrl, disconnectConsole } from '../console.js';
+import { CONSOLE_TYP, signConsoleMessage, verifyDocument, verifyEnrol, verifyEnrolled, verifyEvent, verifySync, type ConsoleJwk } from '../console-protocol.js';
+import { generateGateKey } from '../gate.js';
+import { applyCommand, haltCommand } from '../operator.js';
+import { isTarget, localRules, parseRules, tighten, type EffectiveRules } from '../rules.js';
+import { generateRequestKey } from '../http-signature.js';
+import { bot, catalogPolicy, DOMAIN, HANDLE, rig, signed, unsigned } from './console-rig.js';
+import { ExampleConsole } from '../examples/console.js';
+
+/** Re-sign the console's answer with changes, as the console itself or as someone else. */
+const resign = (key: ReturnType<typeof generateGateKey>, change: object) => (jws: string) =>
+  signConsoleMessage(CONSOLE_TYP.document, { ...JSON.parse(Buffer.from(jws.split('.')[1]!, 'base64url').toString()), ...change },
+    { kid: key.kid, privateKey: key.privateKeyPem });
+
+test('the worked example in docs/console.md verifies exactly as printed', () => {
+  const doc = readFileSync(new URL('../../docs/console.md', import.meta.url), 'utf8');
+  const [enrol, enrolled, sync, document] = [...doc.matchAll(/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/gm)].map(m => m[0]);
+  const at = 1_800_000_000;
+  const e = verifyEnrol(enrol!, at)!;
+  assert.equal(e.gate, 'gate.example.com');
+  const a = verifyEnrolled(enrolled!, e.nonce)!;
+  assert.equal(a.gate_id, 'gate_1');
+  const s = verifySync(sync!, e.jwk, at)!;
+  const d = verifyDocument(document!, a.console_jwk, a.gate_id, s.nonce);
+  assert.ok(typeof d !== 'string' && d.version === 4 && d.halts.length === 1);
+  // RED: another key, another time, another message type.
+  assert.equal(verifySync(sync!, a.console_jwk, at), null);
+  assert.equal(verifySync(sync!, e.jwk, at + 301), null);
+  assert.equal(verifyEnrol(sync!, at), null);
+});
+
+test('a code enrols one gate key, again for the same key, and never another', async () => {
+  const app = new ExampleConsole();
+  const code = app.newCode();
+  const first = await rig({ app, code });
+  await first.client.sync();
+  assert.equal(app.gates.size, 1);
+  assert.equal(first.row().seen?.version_applied, 0);
+  const replica = await rig({ app, code, key: first.key });
+  await replica.client.sync();
+  assert.equal(app.gates.size, 1);
+  assert.equal(replica.row().seen?.gate_id, first.row().id);
+  const thief = await rig({ app, code });
+  await thief.client.sync();
+  assert.equal(app.gates.size, 1);
+  assert.equal(thief.net.calls.filter(c => c === '/sync').length, 0);
+  // A restart needs no code, and a store shared with a replica is enough.
+  const again = await rig({ app, code: null, state: first.state, key: first.key });
+  await again.client.sync();
+  assert.deepEqual(again.net.calls, ['/sync']);
+});
+
+test('only a fresh, newer document from the pinned key for this gate is applied; the rest is reported and changes nothing', async () => {
+  const g = await rig({ watch: true });
+  await g.client.sync();
+  await g.tell({ rules: { limits: { signed_per_day: 5 } } });
+  await g.tell({ rules: { limits: { signed_per_day: 4 } } });
+  assert.equal(g.client.rules.limits.signed_per_day, 4);
+  const loose = { rules: { limits: { signed_per_day: 9 } } };
+  const key = g.app.key;
+  const other = generateGateKey();
+  let old = '';
+  g.net.tamper = jws => old = jws;
+  await g.client.sync();
+  const cases: [string, (jws: string) => string][] = [
+    ['wrong_nonce', () => old],
+    ['wrong_gate', resign(key, { ...loose, version: 99, gate_id: 'gate_other' })],
+    ['older_version', resign(key, { ...loose, version: 2 })],
+    ['version_reused', resign(key, { ...loose })],
+    ['jws_unknown_kid', resign(other, { ...loose, version: 99 })],
+    ['jws_bad_signature', resign({ ...other, kid: key.kid }, { ...loose, version: 99 })],
+    ['document_malformed', resign(key, { ...loose, version: 99, extra: 1 })],
+    ['rules_malformed', resign(key, { rules: { ...loose.rules, later: true }, version: 99 })],
+    ['halts_malformed', resign(key, { ...loose, version: 99, halts: [{ target: '0x' + 'a'.repeat(40), halted: true, version: 1 }] })],
+  ];
+  for (const [why, tamper] of cases) {
+    g.net.tamper = tamper;
+    await g.client.sync();
+    assert.equal(g.client.rules.limits.signed_per_day, 4, why);
+    await g.client.sync();
+    assert.equal(g.row().seen?.problem, why);
+    assert.equal(g.row().seen?.version_applied, 3);
+  }
+  // The same change, properly signed and newer, is applied and clears the report.
+  g.net.tamper = resign(key, { ...loose, version: 99 });
+  await g.client.sync();
+  assert.equal(g.client.rules.limits.signed_per_day, 9);
+  await g.client.sync();
+  assert.equal(g.row().seen?.problem, undefined);
+});
+
+test('a console that is down, and a restart, keep the last rules and halts', async () => {
+  const g = await rig({ watch: true });
+  await g.client.sync();
+  await g.tell({ rules: { mode: 'enforce', blocked: [HANDLE] }, halts: [{ target: bot.thumbprint, halted: true }] });
+  g.net.state = 'down';
+  await g.client.sync();
+  assert.equal((await g.catalog.read(signed())).body.reason, 'console_halted');
+  const restarted = await rig({ watch: true, app: g.app, state: g.state, key: g.key, code: null });
+  restarted.net.state = 'down';
+  await restarted.client.start();
+  restarted.client.stop();
+  assert.equal(restarted.gate.modeOf(catalogPolicy), 'enforce');
+  assert.deepEqual(restarted.client.rules.blocked, [HANDLE]);
+  assert.equal((await restarted.catalog.read(signed())).status, 403);
+  assert.equal((await restarted.catalog.read(unsigned())).status, 401);
+  // Control: without that store the same gate only watches.
+  const fresh = await rig({ watch: true, app: g.app, key: g.key, code: null });
+  fresh.net.state = 'down';
+  await fresh.client.sync();
+  assert.equal((await fresh.catalog.read(signed())).status, 200);
+});
+
+test('a console halt blocks a gate that only watches, on every route; a local opt-out records it instead', async () => {
+  for (const haltsWatch of [false, true]) {
+    for (const target of [bot.thumbprint, HANDLE]) {
+      const g = await rig({ watch: true, haltsWatch });
+      await g.client.sync();
+      assert.equal(g.row().seen?.halts, haltsWatch ? 'watch' : 'enforce');
+      assert.equal((await g.catalog.read(signed())).status, 200);
+      const proof = await g.token();
+      await g.tell({ halts: [{ target, halted: true }] });
+      const r = await g.catalog.read(signed());
+      assert.deepEqual([r.status, r.body.would_have, r.body.reason], haltsWatch ? [200, 'block', 'console_halted_watch'] : [403, 'block', 'console_halted']);
+      assert.equal('items' in r.body, haltsWatch);
+      const decision = await g.gate.decide(catalogPolicy, proof, { requestKeyThumbprint: bot.thumbprint });
+      assert.equal(decision.decision, haltsWatch ? 'allow' : 'block');
+      // The signed resource, for a caller that had a window and for one that never did.
+      const resource = async (r: typeof g) => (await authorizeRequest(r.gate, catalogPolicy, signed('/gates/catalog/resource'), { nonceStore: createMemorySeenStore() })).outcome;
+      assert.equal(await resource(g), haltsWatch ? 'admit' : 'respond');
+      // Without a window the gate has only the key to go by.
+      if (target === HANDLE) continue;
+      const stranger = await rig({ watch: true, haltsWatch });
+      await stranger.client.sync();
+      assert.equal(await resource(stranger), 'admit');
+      await stranger.tell({ halts: [{ target, halted: true }] });
+      assert.equal(await resource(stranger), haltsWatch ? 'admit' : 'respond');
+    }
+  }
+});
+
+test('a lift clears only its own source, absence is no lift, and an ended window stays ended', async () => {
+  const g = await rig();
+  await g.client.sync();
+  assert.equal((await g.catalog.read(signed())).body.session, 'open');
+  const t = Math.floor(Date.now() / 1000);
+  await g.sessions.operatorHalt(bot.thumbprint, true, 1, t);
+  await g.sessions.apply({ kind: 'owner_halted', handle: HANDLE, seq: 1 }, t);
+  await g.tell({ halts: [{ target: bot.thumbprint, halted: true }] });
+  const reasons = async () => (await g.sessions.refusalsFor(HANDLE, null, t, bot.thumbprint)).sort();
+  assert.deepEqual(await reasons(), ['console_halted', 'operator_halted', 'presenter_halted']);
+  g.row().halts.clear();
+  await g.tell({});
+  assert.deepEqual(await reasons(), ['console_halted', 'operator_halted', 'presenter_halted']);
+  await g.tell({ halts: [{ target: bot.thumbprint, halted: false }] });
+  assert.deepEqual(await reasons(), ['operator_halted', 'presenter_halted']);
+  await g.sessions.operatorHalt(bot.thumbprint, false, 2, t);
+  await g.sessions.apply({ kind: 'owner_lifted', handle: HANDLE, seq: 2 }, t);
+  assert.deepEqual(await reasons(), []);
+  assert.equal((await g.catalog.session(bot.thumbprint)).ok, false);
+  // And the other way: a local lift leaves the console's halt.
+  await g.tell({ halts: [{ target: bot.thumbprint, halted: true }] });
+  await g.sessions.operatorHalt(bot.thumbprint, false, 3, t);
+  assert.deepEqual(await reasons(), ['console_halted']);
+  // A halt version may not say two things.
+  g.net.tamper = resign(g.app.key, { version: 99, halts: [{ ...g.row().halts.get(bot.thumbprint)!, halted: false }] });
+  await g.client.sync();
+  await g.client.sync();
+  assert.equal(g.row().seen?.problem, 'halt_version_reused');
+  assert.deepEqual(await reasons(), ['console_halted']);
+});
+
+test('a target that names no caller is refused: wallet addresses by shape, device references once seen', async () => {
+  const device = 'D'.repeat(43);
+  assert.equal(isTarget('0x' + 'aB'.repeat(20)), false);
+  assert.equal(isTarget(bot.thumbprint) && isTarget(HANDLE) && isTarget(device), true);
+  const g = await rig({ watch: true });
+  await g.client.sync();
+  const op = generateRequestKey();
+  const halt = (target: string) => applyCommand(g.gate, g.catalog, op.publicJwk, haltCommand(DOMAIN, target, true, op.privateKey));
+  assert.ok(await halt(device));
+  await g.gate.decide(catalogPolicy, await g.token({}, { device: { bound: true, scheme: 'tpm2_quote', non_exportability: 'attested',
+    device_ref: device, continuity_days: 1, witnessed_share_bps: 1, bound_via: 'registration' } }));
+  assert.equal(await halt(device), null);
+  assert.equal(await halt('0x' + 'aB'.repeat(20)), null);
+  assert.ok(await halt(HANDLE));
+  for (const change of [{ halts: [{ target: device, halted: true }] }, { rules: { blocked: [device] } }]) {
+    g.row().halts.clear();
+    await g.tell({});
+    await g.client.sync();
+    assert.equal(g.row().seen?.problem, undefined);
+    await g.tell(change);
+    await g.client.sync();
+    assert.equal(g.row().seen?.problem, 'target_is_a_device');
+  }
+});
+
+test('the local rules are a floor on every field', () => {
+  const floor: EffectiveRules = { ...localRules('{"limits":{"signed_per_day":50},"blocked":["blocked_locally_1"],"allowed":["caller_number_one","caller_number_two"]}', 'enforce') };
+  const loose = tighten(floor, { mode: 'watch', require_signature: false, limits: { signed_per_day: 999, record_per_day: 999 },
+    record: { min_acts: 1, min_active_days: 1 }, blocked: [], allowed: ['caller_number_two', 'caller_number_six'] });
+  assert.deepEqual(loose, { ...floor, allowed: ['caller_number_two'] });
+  const strict = tighten(floor, { limits: { signed_per_day: 1 }, record: { min_acts: 26 }, blocked: ['blocked_remotely'] });
+  assert.deepEqual(strict, { ...floor, limits: { signed_per_day: 1, record_per_day: 100 }, record: { min_acts: 26, min_active_days: 30 },
+    blocked: ['blocked_locally_1', 'blocked_remotely'] });
+  const watching = localRules(undefined, 'watch');
+  assert.equal(tighten(watching, { mode: 'enforce' }).mode, 'enforce');
+  assert.equal(tighten(watching, { mode: 'enforce', require_signature: false }).require_signature, false);
+  assert.equal(tighten(watching, {}).mode, 'watch');
+  for (const bad of [null, [], { mode: 'off' }, { limits: { signed_per_day: -1 } }, { limits: { signed_per_day: 1.5 } }, { limits: { other: 1 } },
+    { record: { max_acts: 1 } }, { blocked: ['short'] }, { blocked: Array.from({ length: 1001 }, (_, i) => 'x'.repeat(16) + i) }, { require_signature: 1 }])
+    assert.equal(parseRules(bad), null, JSON.stringify(bad)?.slice(0, 80));
+  assert.throws(() => localRules('{"mode":"watch"}', 'watch'), /GATE_RULES/);
+  assert.throws(() => localRules('{', 'watch'), /GATE_RULES/);
+});
+
+test('rules from the console reach decisions: mode, limits, thresholds, lists and unsigned callers', async () => {
+  const g = await rig({ watch: true, rules: '{"limits":{"signed_per_day":1000,"record_per_day":2000}}' });
+  await g.client.sync();
+  assert.equal((await g.catalog.read(unsigned())).status, 200);
+  await g.tell({ rules: { mode: 'enforce', limits: { signed_per_day: 2, record_per_day: 3 }, record: { min_acts: 40 } } });
+  assert.equal((await g.catalog.read(unsigned())).status, 401);
+  assert.equal(g.row().seen?.mode, 'watch');
+  assert.deepEqual([(await g.catalog.read(signed())).status, (await g.catalog.read(signed())).status, (await g.catalog.read(signed())).status], [200, 200, 429]);
+  const withToken = async (facts: Record<string, number>) => g.catalog.read(signed('/catalog', { headers: { 'provian-presentation': await g.token(facts) } }));
+  assert.equal((await withToken({ 'money.witnessed_financial': 39 })).status, 403);
+  const upgraded = await withToken({ 'money.witnessed_financial': 40 });
+  assert.deepEqual([upgraded.status, upgraded.body.limit, upgraded.body.used], [200, 3, 3]);
+  await g.tell({ rules: { mode: 'enforce', blocked: [bot.thumbprint] } });
+  assert.equal((await g.catalog.read(signed())).body.reason, 'blocked');
+  await g.tell({ rules: { mode: 'enforce', allowed: ['somebody_else_entirely'] } });
+  assert.equal((await g.catalog.read(signed())).body.reason, 'not_allowed');
+  await g.tell({ rules: { mode: 'enforce', allowed: [HANDLE] } });
+  assert.equal((await g.catalog.read(signed())).status, 200);
+  await g.tell({ rules: { mode: 'enforce', require_signature: false } });
+  assert.equal((await g.catalog.read(unsigned())).body.reason, 'unsigned');
+  assert.equal((await g.catalog.read({ ...unsigned(), headers: { signature: 'sig1=:AAAA:' } })).status, 401);
+  await g.tell({ rules: {} });
+  assert.equal(g.gate.modeOf(catalogPolicy), 'monitor');
+});
+
+test('receipts and halts reach the console once; a console that hangs never delays a decision, and drops are counted', async () => {
+  const g = await rig();
+  await g.client.sync();
+  const read = await g.catalog.read(signed());
+  await g.tell({ halts: [{ target: HANDLE, halted: true }] });
+  const events = [...g.row().events.values()];
+  assert.ok(events.some(e => 'https://' + DOMAIN + '/receipts/' + e.id === read.body.receipt_url && e.decision === 'allow'));
+  assert.ok(events.some(e => e.source === 'console' && e.target === HANDLE && e.halted === true && e.gate === DOMAIN));
+  const halt = g.events.find(e => e.event === 'halt');
+  assert.equal(halt?.gate, DOMAIN);
+
+  g.net.state = 'hang';
+  void g.client.sync();
+  const started = Date.now();
+  for (let i = 0; i < 20; i++) await g.catalog.read(unsigned());
+  assert.ok(Date.now() - started < 1000, `20 decisions took ${Date.now() - started} ms`);
+
+  const full = await rig();
+  await full.client.sync();
+  full.net.state = 'down';
+  for (let i = 0; i < 10_003; i++) full.client.record({ event: 'halt', gate: DOMAIN, source: 'operator', target: HANDLE, halted: true, version: i, at: 1 });
+  full.net.state = 'up';
+  await full.client.sync();
+  await full.client.sync();
+  assert.equal(full.row().seen?.dropped_events, 3);
+  assert.equal(full.row().events.size, 10_000);
+  full.client.stop();
+  g.client.stop();
+});
+
+test('events are checked one by one: another gate, another key or another type is refused', async () => {
+  const g = await rig();
+  const id = (await g.catalog.read(unsigned())).body.receipt_url.split('/').pop()!;
+  const { jws } = (await g.receipts.read(id))!;
+  const jwk: ConsoleJwk = g.key.publicJwk;
+  assert.equal(verifyEvent(jws, jwk, DOMAIN)?.id, id);
+  assert.equal(verifyEvent(jws, jwk, 'other.example'), null);
+  assert.equal(verifyEvent(jws, generateGateKey().publicJwk, DOMAIN), null);
+  const sync = signConsoleMessage(CONSOLE_TYP.sync, { gate: DOMAIN, id }, { kid: g.key.kid, privateKey: g.key.privateKeyPem });
+  assert.equal(verifyEvent(sync, jwk, DOMAIN), null);
+});
+
+test('the console key changes only on the word of the old key', async () => {
+  const g = await rig();
+  await g.client.sync();
+  const next = generateGateKey();
+  const old = g.app.key;
+  g.app.key = next;
+  await g.tell({ rules: { limits: { signed_per_day: 1 } } });
+  assert.equal(g.client.rules.limits.signed_per_day, 10);
+  g.app.key = old;
+  g.row().extra = { next_jwk: next.publicJwk };
+  await g.client.sync();
+  assert.equal(g.client.rules.limits.signed_per_day, 1);
+  g.row().extra = {};
+  await g.tell({ rules: { limits: { signed_per_day: 2 } } });
+  assert.equal(g.row().seen?.console_kid, next.kid);
+  assert.equal(g.client.rules.limits.signed_per_day, 1, 'the old key no longer counts');
+  g.app.key = next;
+  await g.client.sync();
+  assert.equal(g.client.rules.limits.signed_per_day, 2);
+});
+
+test('a console can end an enrolment and its rules stay; a local disconnect drops them, and the used code never reconnects', async () => {
+  const app = new ExampleConsole();
+  const code = app.newCode();
+  const g = await rig({ app, code, watch: true });
+  await g.client.sync();
+  await g.tell({ rules: { mode: 'enforce' }, halts: [{ target: bot.thumbprint, halted: true }] });
+  g.row().extra = { end: true };
+  await g.client.sync();
+  const calls = g.net.calls.length;
+  await g.client.sync();
+  assert.equal(g.net.calls.length, calls, 'an ended enrolment is left alone');
+  assert.equal((await g.catalog.read(signed())).body.reason, 'console_halted');
+  assert.equal(await disconnectConsole(g.state), true);
+  assert.equal(await disconnectConsole(g.state), false);
+  const after = await rig({ app, code, watch: true, state: g.state, key: g.key });
+  await after.client.sync();
+  assert.deepEqual(after.net.calls, []);
+  const r = await after.catalog.read(signed());
+  assert.deepEqual([r.status, r.body.mode, r.body.would_have], [200, 'monitor', 'allow']);
+  app.gates.clear();
+  const again = await rig({ app, watch: true, state: g.state, key: g.key });
+  await again.client.sync();
+  assert.equal(again.row().seen?.version_applied, 0);
+});
+
+test('a request after frozen timers catches up, and waits a second at most when the console hangs', async () => {
+  const g = await rig();
+  await g.client.refresh();
+  assert.ok(g.row().seen, 'the first request enrolled and synced');
+  const calls = g.net.calls.length;
+  await g.client.refresh();
+  assert.equal(g.net.calls.length, calls, 'a recent sync is enough');
+  const slow = await rig();
+  slow.net.state = 'hang';
+  const started = Date.now();
+  // The client's timers never hold a process open. A server does.
+  const open = setInterval(() => undefined, 1000);
+  await slow.client.refresh();
+  clearInterval(open);
+  const waited = Date.now() - started;
+  assert.ok(waited >= 900 && waited < 2000, `${waited} ms`);
+});
+
+test('the console address is https, or this machine', () => {
+  assert.equal(consoleUrl('https://console.example/v1/'), 'https://console.example/v1');
+  assert.equal(consoleUrl('http://127.0.0.1:8099'), 'http://127.0.0.1:8099');
+  for (const bad of ['http://console.example', 'https://user:pass@console.example', 'https://console.example/?a=b']) assert.throws(() => consoleUrl(bad), /GATE_CONSOLE_URL/);
+});

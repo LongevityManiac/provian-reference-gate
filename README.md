@@ -23,6 +23,36 @@ and lets requests through. Web Bot Auth alone runs without Provian services. The
 [operator guide](docs/catalog.md) covers the standing feed, local halts, work evidence,
 client approval and streaming to Splunk, Datadog and Microsoft Sentinel.
 
+## Connect a console
+
+A console sets the rules of many gates, halts a caller on all of them and collects their signed
+decisions. The gate calls out, both sides sign, and the console can only make a gate stricter than its
+local settings. [The protocol is open](docs/console.md). To try it on one machine, start the example
+console, which prints a one-time code:
+
+```bash
+npm ci --ignore-scripts && npm run build
+node dist/examples/console.js
+```
+
+In a second terminal, start a gate that watches, with a service of your own behind it:
+
+```bash
+GATE_DOMAIN=gate.example.org GATE_WEB_ONLY=true GATE_WATCH=true \
+GATE_CONSOLE_URL=http://127.0.0.1:8099 GATE_CONSOLE_CODE=<code> \
+GATE_UPSTREAM_URL=http://127.0.0.1:9000 npm start
+```
+
+The gate logs its `gate_id`. `GET` and `HEAD` requests under `/api/` now reach your service and leave a
+receipt. Turn refusals on from the console:
+
+```bash
+curl 127.0.0.1:8099/admin/<gate_id> -d '{"rules":{"mode":"enforce"}}'
+```
+
+A halt from the console blocks even while the gate only watches. If the console is down, the last rules
+and halts stay. `npm run --silent control -- disconnect` drops them.
+
 ## Presentation policies
 
 The reference gate for [Provian](https://provian.ai) presentations. A gate is any system that has
@@ -603,6 +633,12 @@ not records of real actors.**
 | `GATE_SESSION_TTL_SECONDS` | `900` | A bound-session window's lifetime |
 | `GATE_PAYMENT_REQUIREMENTS_JSON` | unset | `{ "<policy slug>": { "accepts": [x402 requirements], "resource"?: {…} } }`: those resources answer `402` |
 | `GATE_X402_FACILITATOR_URL` | unset | Required with payment requirements: the x402 facilitator that verifies and settles each payment |
+| `GATE_RULES` | 10 reads a day, 100 with a record | The catalog's and upstream's [rules](docs/console.md#rules) as JSON. A console can only tighten them |
+| `GATE_CONSOLE_URL`, `GATE_CONSOLE_CODE` | unset | [Connect a console](docs/console.md#connect). The code is used once |
+| `GATE_CONSOLE_HALTS` | enforce | `watch`: a console halt does not block while the gate only watches |
+| `GATE_UPSTREAM_URL` | unset | [A read-only service behind the gate](docs/console.md#put-the-gate-in-front-of-your-own-service) |
+| `GATE_UPSTREAM_PATH`, `GATE_UPSTREAM_AUTH` | `/api/`, unset | Its path prefix on the gate, and the `Authorization` value the gate sends it |
+| `GATE_UPSTREAM_TIMEOUT_SECONDS`, `GATE_UPSTREAM_MAX_BYTES` | `30`, 32 MiB | Limits for one answer |
 
 ## Running it in a container
 

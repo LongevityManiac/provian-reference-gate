@@ -14,10 +14,12 @@ export async function applyCommand(gate: Gate, catalog: Catalog, key: Ed25519Pub
   const { type, gate: audience, target, halted, version } = input.command;
   const now = gate.nowSeconds();
   if (type !== 'gate-halt-v1' || audience !== gate.domain || typeof target !== 'string' ||
-      !/^[a-zA-Z0-9_:.\-]{1,256}$/.test(target) || typeof halted !== 'boolean' ||
+      !/^[a-zA-Z0-9_:.\-]{1,256}$/.test(target) || /^0x[0-9a-f]{40}$/i.test(target) || typeof halted !== 'boolean' ||
       typeof version !== 'number' || !Number.isSafeInteger(version) || Math.abs(version - now * 1000) > 60000 ||
       !verify(null, Buffer.from(canonicalJson(input.command)), createPublicKey({ key: { ...key }, format: 'jwk' }),
         Buffer.from(input.signature, 'base64url'))) return null;
+  // Neither a wallet address nor a device reference names a caller. Halting one would stop nobody.
+  if (await gate.sessions.anyDevice([target])) return null;
   const before = await catalog.session(target);
   if (!await gate.sessions.operatorHalt(target, halted, version, now)) return null;
   const after = await catalog.session(target);

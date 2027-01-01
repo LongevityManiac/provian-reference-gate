@@ -15,7 +15,7 @@
  *              content) and the policy's own `stepUp` objections. Step up in enforce and step_up alike.
  *
  * A step-up is satisfied by a device-bound presentation plus a verified gate-written approval, and
- * admits the class's narrower scope. Monitor admits everything and records `would_have`.
+ * admits the class's narrower scope. Monitor admits everything but a console halt and records `would_have`.
  */
 import type { EnforcementMode, GatePolicy, VerifiedView } from './types.js';
 import { ENFORCEMENT_MODES } from './types.js';
@@ -25,6 +25,7 @@ import {
   type ApproverSource, type GateAction, type GateActionFieldValue, type VerifyApprovalOptions,
 } from './gate-action.js';
 import { canonicalJson } from './canonical.js';
+import { CONSOLE_HALTED } from './sessions.js';
 
 export type ApprovalVerdict = { readonly ok: true; readonly request_id: string } | { readonly ok: false; readonly reason: string } | null;
 
@@ -82,7 +83,7 @@ export function evaluatePolicy(policy: GatePolicy, view: VerifiedView, ctx: Eval
   const allowReasons = policy.predicates.map((p) => `true: ${describePredicate(p)}`);
   const enforceWould: 'allow' | 'block' = binding.length + objections.length + stepUpOnly.length > 0 ? 'block' : 'allow';
 
-  if (ctx.mode === 'monitor') {
+  if (ctx.mode === 'monitor' && !ctx.gateStateReasons.includes(CONSOLE_HALTED)) {
     const why = [...binding, ...objections, ...stepUpOnly];
     return {
       decision: 'allow', would_have: enforceWould, stepUpReasons: [], steppedUp: false, scope: 'full',

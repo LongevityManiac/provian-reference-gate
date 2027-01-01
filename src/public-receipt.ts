@@ -20,6 +20,9 @@ export interface PublicDecision {
   used?: number;
   session?: string;
   checks?: readonly unknown[];
+  /** The path prefix, when the read is forwarded to the operator's own service. */
+  route?: string;
+  upstream?: 'unavailable';
 }
 const encode = (value: unknown) => Buffer.from(canonicalJson(value)).toString('base64url');
 const header = (kid: string) => encode({ alg: 'EdDSA', typ: 'gate-decision+jwt', kid });
@@ -36,8 +39,7 @@ export function checkReceipt(jws: string, publicKey: GateKey['publicJwk'], gate:
 export class PublicReceipts {
   constructor(private gate: Gate, private store: GateStateStore, private emit: EventSink) {}
 
-  async issue(decision: PublicDecision) {
-    const id = randomUUID();
+  async issue(decision: PublicDecision, id: string = randomUUID()) {
     const { key, domain: gate } = this.gate;
     const at = this.gate.nowSeconds();
     const base = header(key.kid) + '.' + encode({ ...decision, at, id, gate });
@@ -45,7 +47,7 @@ export class PublicReceipts {
     const receipt_url = 'https://' + gate + '/receipts/' + id;
     await this.store.putSessionRecord('public-receipt:' + id, { version: at, value: jws, forget_after: Number.MAX_SAFE_INTEGER });
     const { policy, reason, keyid, would_have } = decision;
-    await this.emit({ event: 'decision', gate, policy, reason, keyid, would_have, decision: decision.decision, receipt_url, at });
+    await this.emit({ event: 'decision', gate, policy, reason, keyid, would_have, decision: decision.decision, receipt_url, at }, jws);
     return { receipt_url, receipt_json: receipt_url + '.json' };
   }
 

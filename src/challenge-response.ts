@@ -39,7 +39,7 @@ import {
   PRESENTATION_HEADER, REQUEST_KEY_HEADER, parseEd25519PublicJwk, readRequestSignature, requestHeader, verifyRequestSignature,
   type Ed25519PublicJwk, type SignedRequest,
 } from './http-signature.js';
-import type { SessionWindow } from './sessions.js';
+import { CONSOLE_HALTED, type SessionWindow } from './sessions.js';
 import { compactPresentationToken, decodePresentationToken } from '@provian/agent-sdk';
 
 export const PROVIAN_CHALLENGE_HEADER = 'provian-challenge';
@@ -176,8 +176,11 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
     const envelope = await gate.issueChallenge(policy);
     return { outcome: 'respond', reason, decision: null, response: challengeResponse(envelope, { ...(o.payment ? { payment: o.payment } : {}), reason }) };
   };
-  /** Monitor: admit a request enforcement would have challenged, with its would-have decision logged. */
+  /** Monitor: admit a request enforcement would have challenged, with its would-have decision logged.
+   *  A console halt on the key it names still stops it. */
   const monitorAdmit = async (reason: string, requestKeyThumbprint: string | null): Promise<RequestAuthorization> => {
+    const halt = await gate.sessions.consoleHalt(requestKeyThumbprint);
+    if (halt) return refuse(403, halt);
     const decision = await gate.decideWithoutPresentation(policy, { via: 'monitor', reason, requestKeyThumbprint });
     return paid({ outcome: 'admit', via: 'monitor', decision, window: null, headers: { link: EARN_RECORD_LINK } });
   };
@@ -289,6 +292,7 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
   const sig = await verifyRequestSignature(req, { nowSeconds: now, nonceStore: o.nonceStore, resolveKey: () => known });
   if (!sig.ok) return refuse(401, sig.reason);
   const found = await gate.sessions.find(keyid, policy.slug, now, policyFingerprint);
+  if (!found.ok && found.reason === CONSOLE_HALTED) return refuse(403, CONSOLE_HALTED);
   if (!found.ok) return mode === 'monitor' ? monitorAdmit(found.reason, keyid) : challenge(found.reason);
   if (mode === 'monitor') {
     const decision = await gate.decideWithoutPresentation(policy, {

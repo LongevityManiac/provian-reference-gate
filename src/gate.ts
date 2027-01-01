@@ -676,6 +676,7 @@ export class Gate {
     // STEP 4 — the decision. The gate's own state first: a handle or device the standing feed
     // already ended is refused even on a fresh presentation.
     const deviceRef = extensions.device?.bound === true ? extensions.device.device_ref : null;
+    if (deviceRef) await this.sessions.rememberDevice(deviceRef);
     const gateStateReasons = await this.sessions.refusalsFor(extensions.standingHandle, deviceRef, now, extensions.requestKeyThumbprint);
     const ctx = {
       gateDomain: this.domain, envelopePresenter: envelope.presenter, mode: evidence.context.mode,

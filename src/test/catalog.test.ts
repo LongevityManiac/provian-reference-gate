@@ -171,7 +171,7 @@ test('both event types use the three vendor envelopes', async () => {
     sent.push(url.host + ':' + JSON.stringify(options));
     return Response.json({ code: 0 });
   });
-  await stream({ event: 'halt', at: NOW, version: 1, source: 'owner', target: handle, halted: true });
+  await stream({ event: 'halt', gate: DOMAIN, at: NOW, version: 1, source: 'owner', target: handle, halted: true });
   await stream({ event: 'decision', at: NOW, gate: DOMAIN, receipt_url: 'https://example.org', reason: 'test', keyid: null, policy: 'catalog', decision: 'block', would_have: 'block' });
   assert.equal(sent.length, 6);
   for (const pattern of [/Splunk token/, /DD-API-KEY/, /Bearer token/]) assert.equal(sent.filter(s => pattern.test(s)).length, 2);
