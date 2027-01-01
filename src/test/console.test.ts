@@ -682,32 +682,92 @@ test('events still queued are sent before the gate stops, within a limit', async
   assert.ok(Date.now() - started < 1000);
 });
 
-test('the server sends its queued events when it is told to stop', async () => {
-  const app = new ExampleConsole();
-  const at = createServer((req, res) => void app.handle(req, res));
-  await new Promise<void>(r => at.listen(0, '127.0.0.1', r));
-  const free = createServer();
-  await new Promise<void>(r => free.listen(0, '127.0.0.1', r));
-  const { port } = free.address() as AddressInfo;
-  await new Promise(r => free.close(r));
-  const dir = mkdtempSync(path.join(tmpdir(), 'gate-stop-'));
-  const gate = spawn(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url))], { stdio: 'ignore', env: {
-    PATH: process.env.PATH, GATE_DOMAIN: DOMAIN, GATE_WEB_ONLY: 'true', GATE_WATCH: 'true', GATE_DATA_DIR: dir, PORT: String(port),
-    GATE_CONSOLE_URL: `http://127.0.0.1:${(at.address() as AddressInfo).port}`, GATE_CONSOLE_CODE: app.newCode() } });
-  try {
-    const row = () => [...app.gates.values()][0];
-    while (!row()?.seen && gate.exitCode === null) await sleep(20);
-    let status = 0;
-    while (!status && gate.exitCode === null) status = await fetch(`http://127.0.0.1:${port}/catalog`, { headers: { connection: 'close' } }).then(r => r.status, () => sleep(20, 0));
-    assert.ok(status);
-    assert.equal(row()!.events.size, 0, 'the event is still queued');
-    gate.kill('SIGTERM');
-    assert.deepEqual(await once(gate, 'exit'), [0, null]);
-    assert.equal(row()!.events.size, 1);
-  } finally {
-    gate.kill('SIGKILL');
-    at.closeAllConnections();
-    at.close();
-    rmSync(dir, { recursive: true, force: true });
+test('a server told to stop finishes requests and sends their events, and waits five seconds at most', async () => {
+  const running = async (o: { slow: number; hang?: boolean }) => {
+    const app = new ExampleConsole();
+    const dir = mkdtempSync(path.join(tmpdir(), 'gate-stop-'));
+    let hang = false;
+    let asked = (): void => undefined;
+    const arrived = new Promise<void>(r => { asked = r; });
+    const at = createServer((req, res) => { if (!hang || req.url !== '/events') void app.handle(req, res); });
+    const service = createServer((_, res) => { asked(); setTimeout(() => res.end('whole'), o.slow); });
+    const free = createServer();
+    const [console, upstream, port] = await Promise.all([at, service, free].map(async s => {
+      await new Promise<void>(r => s.listen(0, '127.0.0.1', r));
+      return (s.address() as AddressInfo).port;
+    }));
+    await new Promise(r => free.close(r));
+    const gate = spawn(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url))], { stdio: 'ignore', env: {
+      PATH: process.env.PATH, GATE_DOMAIN: DOMAIN, GATE_WEB_ONLY: 'true', GATE_WATCH: 'true', GATE_DATA_DIR: dir, PORT: String(port),
+      GATE_CONSOLE_URL: `http://127.0.0.1:${console}`, GATE_CONSOLE_CODE: app.newCode(), GATE_UPSTREAM_URL: `http://127.0.0.1:${upstream}` } });
+    try {
+      const row = () => [...app.gates.values()][0];
+      const get = (route: string) => fetch(`http://127.0.0.1:${port}${route}`).then(r => r.text(), () => null);
+      while (!row()?.seen && gate.exitCode === null) await sleep(20);
+      while (await get('/') === null && gate.exitCode === null) await sleep(20);
+      hang = o.hang === true;
+      // `fetch` keeps its connection open, as a proxy does.
+      const answer = get('/api/x');
+      await arrived;
+      const told = Date.now();
+      gate.kill('SIGTERM');
+      assert.deepEqual(await once(gate, 'exit'), [0, null]);
+      return { took: Date.now() - told, answer: await answer, events: row()!.events.size };
+    } finally {
+      gate.kill('SIGKILL');
+      for (const s of [at, service]) { s.closeAllConnections(); s.close(); }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const [quick, slow, never, deaf] = await Promise.all([running({ slow: 50 }), running({ slow: 3000 }), running({ slow: 20_000 }), running({ slow: 50, hang: true })]);
+  assert.deepEqual([quick.answer, quick.events], ['whole', 1]);
+  assert.ok(quick.took < 2000, `${quick.took} ms`);
+  assert.deepEqual([slow.answer, slow.events], ['whole', 1]);
+  assert.equal(never.answer, null);
+  assert.deepEqual([deaf.answer, deaf.events], ['whole', 0]);
+  for (const { took } of [slow, never, deaf]) assert.ok(took < 6000, `${took} ms`);
+});
+
+test('a disconnect during the first enrolment stands too, also while the console refuses for now', async () => {
+  for (const busy of [false, true]) {
+    const app = new ExampleConsole();
+    const { fetchFn } = wire(app);
+    let calls = 0;
+    const g = await rig({ app, watch: true, fetchFn: (async (url: string, init: RequestInit) => {
+      if (calls++) return fetchFn(url, init);
+      const answer = busy ? new Response('later', { status: 503 }) : await fetchFn(url, init);
+      assert.equal(await disconnectConsole(g.state), false);
+      return answer;
+    }) as typeof fetch });
+    for (let i = 0; i < 3; i++) await g.client.sync();
+    assert.equal(((await g.state.getSessionRecord('console', 0))!.value as { status: string }).status, 'disconnected', String(busy));
+    assert.equal(g.row().seen, undefined);
+    // A disconnect with nothing under way does not stop a later gate.
+    const fresh = await rig({ app, watch: true });
+    await disconnectConsole(fresh.state);
+    await fresh.client.sync();
+    assert.equal(fresh.row().seen?.version_applied, 0);
+  }
+});
+
+test('while a policy only watches, its resource refuses a presentation sent again only for an enforced console halt', async () => {
+  const requestKey = Buffer.from(JSON.stringify(bot.publicJwk)).toString('base64url');
+  const t = Math.floor(Date.now() / 1000);
+  for (const [who, watch, expected] of [['operator', true, 'admit'], ['owner', true, 'admit'], ['console opt-out', true, 'admit'], ['console', true, 'respond'],
+    ['console by handle', true, 'respond'], ['operator', false, 'respond'], ['owner', false, 'respond'], ['console opt-out', false, 'respond']] as const) {
+    const g = await rig({ watch, haltsWatch: who === 'console opt-out' });
+    await g.client.sync();
+    const token = await g.token();
+    const send = () => authorizeRequest(g.gate, g.catalog.policy, signed('/gates/catalog/resource', {
+      headers: { 'provian-presentation': token, 'provian-request-key': requestKey } }), { nonceStore: createMemorySeenStore() });
+    // Decided elsewhere there is no window, so only the recorded decision names the handle.
+    if (who === 'console by handle') assert.equal((await g.gate.decide(g.catalog.policy, token, { requestKeyThumbprint: bot.thumbprint })).decision, 'allow');
+    else assert.equal((await send()).outcome, 'admit');
+    if (who === 'operator') await g.sessions.operatorHalt(bot.thumbprint, true, 1, t);
+    else if (who === 'owner') await g.sessions.apply({ kind: 'owner_halted', handle: HANDLE, seq: 1 }, t);
+    else await g.tell({ halts: [{ target: who === 'console by handle' ? HANDLE : bot.thumbprint, halted: true }] });
+    const r = await send();
+    assert.equal(r.outcome, expected, `${who}, ${watch ? 'watching' : 'enforcing'}`);
+    if (r.outcome === 'admit') assert.deepEqual([r.via, r.window, r.decision?.would_have], ['monitor', null, 'block'], who);
   }
 });

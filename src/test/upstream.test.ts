@@ -264,12 +264,14 @@ test('the signature that is enough for GET is enough for HEAD, and a halt stops 
 
 test('headers that claim an address, a path or a method never reach the service', async () => {
   const f = await front();
-  const claims = ['X-Forwarded-For', 'X-Forwarded-Host', 'X-Forwarded-Proto', 'Forwarded', 'X-Real-IP', 'X-Original-URL', 'X-Rewrite-URL', 'X-HTTP-Method-Override'];
-  const both = [...claims, ...claims.filter(h => h.includes('-')).map(h => h.replaceAll('-', '_'))];
-  await f.read('/api/items', { ...Object.fromEntries(both.map(h => [h, 'forged'])), 'x-forwarded': 'kept' });
+  const claims = ['X-Forwarded-For', 'X-Forwarded-Host', 'X-Forwarded-Proto', 'Forwarded', 'X-Real-IP', 'X-Original-URL', 'X-Rewrite-URL', 'X-HTTP-Method-Override',
+    'X-Forwarded-Prefix', 'X-Forwarded-User', 'X-HTTP-Method', 'X-Method-Override', 'X-Client-IP', 'True-Client-IP', 'Provian-Gate-Decision', 'Signature-Agent', 'X-Named'];
+  const all = [...claims, ...['_', '.', '~'].flatMap(c => claims.filter(h => h.includes('-')).map(h => h.replaceAll('-', c)))];
+  await f.call('/api/items', { ...signed('/api/items').headers as Record<string, string>, ...Object.fromEntries(all.filter(h => h !== 'Signature-Agent').map(h => [h, 'forged'])),
+    connection: 'x.named', 'x-forwarded': 'kept', 'x.kept': 'kept' });
   const got = f.seen[0]!.headers;
   assert.deepEqual(Object.keys(got).filter(h => got[h] === 'forged'), []);
-  assert.equal(got['x-forwarded'], 'kept');
+  assert.deepEqual([got['x-forwarded'], got['x.kept']], ['kept', 'kept']);
 });
 
 test('a receipt that cannot be stored closes the service’s answer', async () => {

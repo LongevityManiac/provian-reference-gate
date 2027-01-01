@@ -21,5 +21,5 @@ if (action === 'init' && file) {
   // Run with the gate's own environment: it writes to the gate's state store.
   const { dataDir, stateUrl } = readEnv();
   console.log(await disconnectConsole(gateStores(dataDir, stateUrl).state)
-    ? 'Disconnected. The console\'s rules and halts no longer apply.' : 'No console is connected.');
+    ? 'Disconnected. The console\'s rules and halts no longer apply.' : 'No console was connected. An enrolment under way will not take effect.');
 } else throw new Error('Use disconnect, init <key-file> or halt|resume <key-file> <gate-host> <keyid-or-standing-handle>');

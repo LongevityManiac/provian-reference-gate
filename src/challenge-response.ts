@@ -244,7 +244,8 @@ export async function authorizeRequest(gate: Gate, policy: GatePolicy, req: Sign
       const handle = decision.binding?.standing_handle ?? null;
       const deviceRef = decision.binding?.device?.bound === true ? decision.binding.device.device_ref : null;
       const ended = await gate.sessions.refusalsFor(handle, deviceRef, now, keyid, decidedAt);
-      if (ended.length > 0) return refuse(403, ended[0] as string);
+      // Watching, only a console halt stops a caller. Anything else is recorded.
+      if (ended.length > 0) return mode === 'monitor' && !ended.includes(CONSOLE_HALTED) ? monitorAdmit(ended[0]!, keyid) : refuse(403, ended[0]!);
       if (await gate.sessions.rerunRequiredFor(handle, decidedAt, now)) return challenge('session_rerun_required');
       const firstResourceUse = await gate.claimResourceReuse(policy, token, decision);
       if (!firstResourceUse) {

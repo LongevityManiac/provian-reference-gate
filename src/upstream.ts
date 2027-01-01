@@ -10,7 +10,8 @@ import { positiveInt } from './config.js';
 const HOP_BY_HOP = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const CALLER_ONLY = ['host', 'expect', 'content-length', 'content-digest', 'signature', 'signature-input', 'signature-agent', 'authorization', 'cookie',
   // Claims about the caller, the path or the method that a service may trust from a proxy. The gate checked none of them.
-  'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'x-real-ip', 'x-original-url', 'x-rewrite-url', 'x-http-method-override'];
+  // Every `x-forwarded-*` goes as well.
+  'forwarded', 'x-real-ip', 'x-client-ip', 'true-client-ip', 'x-original-url', 'x-rewrite-url', 'x-http-method', 'x-http-method-override', 'x-method-override'];
 const GATE_PATHS = ['catalog', 'gates', 'operator', 'receipts', 'work', '.well-known'];
 /** Carries the receipt id, to the upstream and back to the caller. */
 export const DECISION_HEADER = 'provian-gate-decision';
@@ -21,12 +22,13 @@ export interface Forwarded {
   readonly body: IncomingMessage;
 }
 
-/** Every `provian-*` header goes too: a caller cannot hand the upstream a decision of its own. Many
- *  servers read `_` as `-`, so both spellings count. */
+/** Every `provian-*` header goes too: a caller cannot hand the upstream a decision of its own. Some
+ *  servers read `_` or `.` as `-`, so every spelling counts. */
 function passable(headers: IncomingHttpHeaders, drop: readonly string[]): Record<string, string | string[]> {
-  const gone = new Set([...HOP_BY_HOP, ...drop, ...(headers.connection ?? '').toLowerCase().split(',').map(h => h.trim())]);
+  const plain = (name: string): string => name.replace(/[^a-z0-9]/g, '-');
+  const gone = new Set([...HOP_BY_HOP, ...drop, ...(headers.connection ?? '').toLowerCase().split(',').map(h => plain(h.trim()))]);
   return Object.fromEntries(Object.entries(headers).filter((e): e is [string, string | string[]] =>
-    e[1] !== undefined && !gone.has(e[0]) && !gone.has(e[0].replaceAll('_', '-')) && !/^provian[-_]/.test(e[0])));
+    e[1] !== undefined && !gone.has(plain(e[0])) && !/^(provian|x-forwarded)-/.test(plain(e[0]))));
 }
 
 export class Upstream {

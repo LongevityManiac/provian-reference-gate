@@ -51,12 +51,15 @@ async function writeEnrolment(state: GateStateStore, previous: number, value: En
   return canonicalJson((await readEnrolment(state))?.value) === canonicalJson(value);
 }
 
-/** Forget the console's rules and halts. The gate goes back to its local rules. False when none is connected. */
+const NEVER: Enrolment = { status: 'disconnected', epoch: 0, codes_sha256: [], gate_id: '', console_jwk: { kty: 'OKP', crv: 'Ed25519', x: '', kid: '' },
+  poll_seconds: 15, version: 0, content_sha256: '', rules: {} };
+/** Forget the console's rules and halts. The gate goes back to its local rules. False when none was
+ *  connected. That is written too, because a gate may be enrolling right now. */
 export async function disconnectConsole(state: GateStateStore): Promise<boolean> {
   for (;;) {
     const held = await readEnrolment(state);
-    if (!held || held.value.status === 'disconnected') return false;
-    if (await writeEnrolment(state, held.version, { ...held.value, status: 'disconnected', epoch: held.value.epoch + 1, rules: {} })) return true;
+    const { value, version } = held ?? { value: NEVER, version: 0 };
+    if (await writeEnrolment(state, version, { ...value, status: 'disconnected', epoch: value.epoch + 1, rules: {} })) return value.status !== 'disconnected';
   }
 }
 
@@ -85,6 +88,8 @@ export class GateConsole {
   /** What applies now: the local floor, tightened by the last verified document. */
   rules: EffectiveRules;
   private held: { version: number; value: Enrolment } | null = null;
+  /** The epoch this process began in. Its code is good for no other. */
+  private epoch: number | undefined;
   private readonly url: string;
   private readonly queue: string[] = [];
   private dropped = 0;
@@ -119,8 +124,9 @@ export class GateConsole {
   }
   stop(): void { this.stopped = true; clearTimeout(this.timers.poll); clearTimeout(this.timers.flush); }
 
-  /** Send what is queued before the process ends. False when some is left after `ms`. */
-  async drain(ms: number): Promise<boolean> {
+  /** Send what is queued before the process ends, now and again once `requests` are done. False when
+   *  something is left after `ms`. */
+  async drain(ms: number, requests: Promise<unknown> = Promise.resolve()): Promise<boolean> {
     this.stop();
     const send = async (): Promise<boolean> => {
       await this.flushing;
@@ -128,7 +134,7 @@ export class GateConsole {
       await this.flush();
       return !this.queue.length;
     };
-    return Promise.race([send(), sleep(ms, false, { ref: false })]);
+    return Promise.race([send().then(() => requests).then(send), sleep(ms, false, { ref: false })]);
   }
 
   /** A host may freeze timers between requests. Catch up, waiting one second at most. While the timers
@@ -176,6 +182,7 @@ export class GateConsole {
     const { gate, state, floor } = this.o;
     const held = await readEnrolment(state);
     const mine = held && held.value.status !== 'disconnected' ? held.value : null;
+    this.epoch ??= held?.value.epoch ?? 0;
     gate.sessions.console = { epoch: held?.value.epoch ?? 0, watch: this.o.haltsWatch === true };
     const rules = mine ? tighten(floor, mine.rules) : floor;
     this.rules = rules;
@@ -225,14 +232,14 @@ export class GateConsole {
     }
     const answer = verifyEnrolled(body, nonce);
     if (!answer) { this.note('the enrolment answer does not verify'); return; }
-    const epoch = this.held?.value.epoch ?? 0;
+    const epoch = this.epoch!;
     const used = sha256Hex(code);
     for (;;) {
       const held = await readEnrolment(state);
       const before = held?.value;
       if (before?.codes_sha256.includes(used)) break;
       const codes_sha256 = [...before?.codes_sha256 ?? [], used];
-      // A disconnect that came meanwhile stands, and the code is spent. Otherwise rules and halts from
+      // A disconnect since this process began stands, and the code is spent. Otherwise rules and halts from
       // before stay until the new console replaces them.
       if (await writeEnrolment(state, held?.version ?? 0, before && before.epoch !== epoch ? { ...before, codes_sha256 } : {
         status: 'active', epoch, codes_sha256, gate_id: answer.gate_id, console_jwk: answer.console_jwk,

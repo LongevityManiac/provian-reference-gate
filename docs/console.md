@@ -29,6 +29,9 @@ In a container use `docker exec <container> node dist/control.js disconnect`. Th
 halts stop applying at the next poll. No code works twice, also not an older one. To change consoles,
 disconnect and start with the new address and code.
 
+A disconnect also stands against an enrolment under way, whose code is then spent. A gate that starts
+later with an unused code does connect.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `GATE_CONSOLE_URL` | unset | Where the console is. `https`, or `http` on this machine |
@@ -99,6 +102,9 @@ A halt stops a caller until an explicit lift.
   console. Enforce, or send the halt from the console.
 - A halt names a signing caller. While the gate only watches, a caller that stops signing, or whose
   signature does not verify, is let through like any other. Enforce with signatures required to keep it out.
+- **A halt on a handle reaches only the keys this gate has tied to it.** The caller's own host names its
+  handle. Until this gate has seen that, a caller that withholds it passes with its key, also while the
+  gate enforces. Halt the key's thumbprint too, or list who may enter with `allowed`.
 - Console, operator and owner halts are separate. Lifting one leaves the others.
 - Leaving a halt out of a document does not lift it. Send `"halted": false`.
 - A halt does not wait for a correction. When a newer document is refused only for its rules or its
@@ -117,9 +123,9 @@ A halt stops a caller until an explicit lift.
 | A document does not verify, is older, or reuses a version | Keeps the last good one and reports `problem` |
 | Only the rules or a halt in a document are refused | The same, but applies its other halts |
 | The admission log cannot take a change of mode | Stays in its mode, applies the other rules and the halts, reports `mode_change_failed` and tries again at every poll. At start it exits instead |
-| The console ends the enrolment | Keeps the last rules and halts, and says so in its log |
+| The console ends the enrolment | Keeps the last rules and halts, and says so in its log. Later events are neither queued nor counted |
 | The events queue passes 10,000 | Drops the oldest and reports the count |
-| The gate is told to stop with `SIGTERM` | Finishes requests and sends queued events, for five seconds at most |
+| The gate is told to stop with `SIGTERM` | Finishes requests and sends their events and the queued ones. Both share five seconds, then the rest is cut off |
 | The gate crashes or is killed | Loses the events still queued, and no count shows it. The queue is in memory. The receipts stay in the gate's store |
 
 Decisions never wait for the console, and a console that is slow to take events does not delay halts. On
@@ -297,9 +303,11 @@ read from `https://internal.example/v1/items?x=1`. Other methods get `405`.
   stops one.
 - The caller's `Signature*`, `Authorization`, `Cookie` and `Provian-*` headers are not forwarded.
   `Set-Cookie` is not returned.
-- Nor are `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`,
-  `X-Original-URL`, `X-Rewrite-URL` and `X-HTTP-Method-Override`, because any caller can write them. This
-  includes the ones your own proxy adds in front of the gate. The service sees the gate's address.
+- Nor are `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `X-Original-URL`,
+  `X-Rewrite-URL`, `X-HTTP-Method`, `X-HTTP-Method-Override` and `X-Method-Override`, because any caller
+  can write them. This includes the ones your own proxy adds in front of the gate. The service sees the
+  gate's address.
+- A header counts as the same one when it is spelled with `_`, `.` or another mark in place of `-`.
 - `Provian-Gate-Decision` carries the receipt id, to the service and back to the caller. The receipt is
   at `/receipts/<id>`.
 - The gate follows no redirects. It returns them with the location mapped to its own path. A location
@@ -310,8 +318,7 @@ read from `https://internal.example/v1/items?x=1`. Other methods get `405`.
 - No path leaves the service's base path. A plain `..` or `%2e%2e` is resolved first, so `/api/a/../b` is
   `/api/b`, and one that leaves `/api/` is another path of the gate, usually `404`. A hidden one, such as
   `..%2f` or `..;`, gets `400`. One encoded twice, such as `%252e%252e`, is forwarded as it is, so the
-  service must not decode twice. Headers spelled with `_` count as
-  their `-` form and are dropped with it.
+  service must not decode twice.
 - An answer that passes a limit midway is cut off, never ended normally.
 - For the higher limit, get a challenge from `POST /gates/catalog/challenge` and send the presentation in
   a signed request with `Provian-Presentation`.
